@@ -6,6 +6,11 @@ import { supabase } from '../lib/supabaseClient';
 import { safeStorage } from '../lib/safeStorage';
 import { User, PersonalSorteo } from '../types';
 import { isElectronApp, getGatewayBaseUrl } from '../lib/fileGateway';
+import {
+  buildScheduleAttendanceMatrix,
+  exportScheduleAttendanceExcel,
+  exportScheduleAttendancePDF
+} from '../lib/attendanceScheduleReport';
 
 export interface RubroAttendanceRecord {
   id: string;
@@ -1576,6 +1581,44 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     notify('Planilla en PDF con firmas digitales y horas cumplidas por persona generada con éxito.', 'success');
   };
 
+  // Export Schedule-Grouped Matrix Report (Identical to Official Schedule Layout)
+  const getScheduleMatrixData = () =>
+    buildScheduleAttendanceMatrix(eligibleSorteos, records, {
+      selectedGroupFilter,
+      selectedPersonFilter,
+      searchQuery
+    });
+
+  const handleExportScheduleExcel = async () => {
+    try {
+      const matrix = getScheduleMatrixData();
+      if (matrix.groups.length === 0 || matrix.dates.length === 0) {
+        notify('No hay datos suficientes del horario o personal para generar la matriz.', 'warning');
+        return;
+      }
+      await exportScheduleAttendanceExcel(matrix, cargo, procesoName);
+      notify('Reporte matricial por grupos en Excel generado con éxito.', 'success');
+    } catch (err: any) {
+      console.error('Error exportando Excel por grupos:', err);
+      notify('Error al generar Excel por grupos: ' + (err?.message || 'Error desconocido'), 'error');
+    }
+  };
+
+  const handleExportSchedulePDF = () => {
+    try {
+      const matrix = getScheduleMatrixData();
+      if (matrix.groups.length === 0 || matrix.dates.length === 0) {
+        notify('No hay datos suficientes del horario o personal para generar la matriz.', 'warning');
+        return;
+      }
+      exportScheduleAttendancePDF(matrix, cargo, procesoName);
+      notify('Reporte matricial por grupos en PDF generado con éxito.', 'success');
+    } catch (err: any) {
+      console.error('Error exportando PDF por grupos:', err);
+      notify('Error al generar PDF por grupos: ' + (err?.message || 'Error desconocido'), 'error');
+    }
+  };
+
   if (!isOpen) return null;
 
   const todayStr = getTodayString();
@@ -1936,31 +1979,63 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
 
               {/* FILTERS & ACTION BAR */}
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col gap-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-3 border-b border-slate-100">
                   <div>
                     <h4 className="font-black text-sm text-slate-900 uppercase flex items-center gap-2">
                       <span className="material-symbols-outlined text-rose-600 text-lg">description</span>
-                      Planilla de Asistencia y Firmas por Día
+                      Planilla de Asistencia y Reportes
                     </h4>
                     <p className="text-xs text-slate-500">
-                      Filtre por fecha o por persona específica y descargue reportes detallados con firma digital.
+                      Descargue la planilla diaria con firmas digitales o la matriz agrupada por grupos según el horario oficial.
                     </p>
                   </div>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={handleExportExcel}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
-                    >
-                      <span className="material-symbols-outlined text-base">table</span>
-                      Exportar Excel (Hoja Única)
-                    </button>
-                    <button
-                      onClick={handleExportPDF}
-                      className="px-4 py-2 bg-slate-800 hover:bg-black text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
-                    >
-                      <span className="material-symbols-outlined text-base">picture_as_pdf</span>
-                      Exportar PDF Con Firmas
-                    </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex flex-col gap-1 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                      <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider px-1">
+                        Planilla por Día y Firmas
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          onClick={handleExportExcel}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">table</span>
+                          Exportar Excel (Hoja Única)
+                        </button>
+                        <button
+                          onClick={handleExportPDF}
+                          className="px-3 py-1.5 bg-slate-800 hover:bg-black text-white rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">picture_as_pdf</span>
+                          Exportar PDF Con Firmas
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1 bg-rose-50/60 border border-rose-200 rounded-xl p-2">
+                      <span className="text-[10px] font-black text-rose-800 uppercase tracking-wider px-1 flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[12px]">calendar_view_week</span>
+                        Reporte por Grupos (Horario)
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          onClick={handleExportScheduleExcel}
+                          className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
+                          title="Exportar matriz de asistencia agrupada según el horario en Excel"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">grid_on</span>
+                          Excel Grupos
+                        </button>
+                        <button
+                          onClick={handleExportSchedulePDF}
+                          className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
+                          title="Exportar matriz de asistencia agrupada según el horario en PDF"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">picture_as_pdf</span>
+                          PDF Grupos
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
