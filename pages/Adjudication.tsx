@@ -348,7 +348,7 @@ export default function Adjudication() {
       try {
         const { count, error } = await supabase
           .from("participantes")
-          .select("*", { count: "exact", head: true })
+          .select("id", { count: "exact", head: true })
           .eq("MODALIDAD", activeProcessName);
 
         if (!error && count !== null && count > 0) {
@@ -1658,35 +1658,37 @@ export default function Adjudication() {
         throw new Error(`No se encontró la modalidad: ${activeProcessName}`);
       }
 
-      // Populate activeSet for modality candidates
-      const activeSet = new Set<string>();
-      const { data: cvVacData } = await supabase.from("cv_vacantes").select("modalidad_id");
-      if (cvVacData) cvVacData.forEach(v => v.modalidad_id && activeSet.add(v.modalidad_id));
-      try {
-        const resPreStatus = await fetch("/api/get-pre-revisions-status");
-        if (resPreStatus.ok) {
-          const jsonPre = await resPreStatus.json();
-          if (jsonPre.savedModalidadIds) {
-            jsonPre.savedModalidadIds.forEach((id: string) => id && activeSet.add(id));
+      // Populate activeSet only when multiple modality candidates exist to disambiguate
+      if (candidates.length > 1) {
+        const activeSet = new Set<string>();
+        const { data: cvVacData } = await supabase.from("cv_vacantes").select("modalidad_id");
+        if (cvVacData) cvVacData.forEach(v => v.modalidad_id && activeSet.add(v.modalidad_id));
+        try {
+          const resPreStatus = await fetch("/api/get-pre-revisions-status");
+          if (resPreStatus.ok) {
+            const jsonPre = await resPreStatus.json();
+            if (jsonPre.savedModalidadIds) {
+              jsonPre.savedModalidadIds.forEach((id: string) => id && activeSet.add(id));
+            }
           }
+        } catch (e) {
+          console.error("Error fetching pre-revisions status:", e);
         }
-      } catch (e) {
-        console.error("Error fetching pre-revisions status:", e);
-      }
-      const dbPreStatusData2 = await getPreRevisiones();
-      if (dbPreStatusData2) {
-        dbPreStatusData2.forEach((row) => row.modalidad_id && activeSet.add(row.modalidad_id));
-      }
+        const dbPreStatusData2 = await getPreRevisiones();
+        if (dbPreStatusData2) {
+          dbPreStatusData2.forEach((row) => row.modalidad_id && activeSet.add(row.modalidad_id));
+        }
 
-      candidates.sort((a, b) => {
-        const aActive = activeSet.has(a.id) ? 1 : 0;
-        const bActive = activeSet.has(b.id) ? 1 : 0;
-        if (aActive !== bActive) return bActive - aActive;
+        candidates.sort((a, b) => {
+          const aActive = activeSet.has(a.id) ? 1 : 0;
+          const bActive = activeSet.has(b.id) ? 1 : 0;
+          if (aActive !== bActive) return bActive - aActive;
 
-        const semA = a.semestre || "";
-        const semB = b.semestre || "";
-        return semB.localeCompare(semA, undefined, { numeric: true });
-      });
+          const semA = a.semestre || "";
+          const semB = b.semestre || "";
+          return semB.localeCompare(semA, undefined, { numeric: true });
+        });
+      }
 
       let modality = candidates[0];
       let fileRecord: any = null;
@@ -1694,16 +1696,17 @@ export default function Adjudication() {
       const fetchPreRevisionHelper = async (modId: string) => {
         try {
           const apiRes = await fetch(`/api/get-pre-revision/${modId}`);
-          if (apiRes.ok) {
+          const contentType = apiRes.headers.get("content-type") || "";
+          if (apiRes.ok && contentType.includes("application/json")) {
             const resJson = await apiRes.json();
             if (resJson && resJson.data && resJson.data.csv_data) return resJson;
           }
         } catch (err) {
           console.warn("API fetch pre-revision failed, falling back to direct Supabase query:", err);
         }
-        const { data, error } = await supabase
+        const { data } = await supabase
           .from('pre_revision_archivos')
-          .select('*')
+          .select('id, csv_data')
           .eq('modalidad_id', modId)
           .order('created_at', { ascending: false })
           .limit(1)
@@ -1908,6 +1911,7 @@ export default function Adjudication() {
           }
         });
       }
+      const meritUpdates: { id: any; orden_merito: number }[] = [];
       const adjudicatedIngresantes: any[] = [];
       Object.entries(adjStudentsBySchool).forEach(([schName, students]) => {
         // Ordenar por nota descendente para los adjudicados
@@ -1955,16 +1959,22 @@ export default function Adjudication() {
             discapacidad: disc || null
           });
 
-          // Actualizar orden de mérito correlativo en la tabla de adjudicación
           if (student.id) {
-            supabase
-              .from("adjudicacion_ranking")
-              .update({ orden_merito: newMerit })
-              .eq("id", student.id)
-              .then();
+            meritUpdates.push({ id: student.id, orden_merito: newMerit });
           }
         });
       });
+
+      // Actualizar orden de mérito en lotes pequeños controlados para no saturar conexiones
+      for (let i = 0; i < meritUpdates.length; i += 10) {
+        const batch = meritUpdates.slice(i, i + 10);
+        await Promise.all(
+          batch.map((u) =>
+            supabase.from("adjudicacion_ranking").update({ orden_merito: u.orden_merito }).eq("id", u.id)
+          )
+        );
+      }
+
       // 5. Consolidar ambas listas
       const finalIngresantes = [...directIngresantes, ...adjudicatedIngresantes];
 
@@ -1973,17 +1983,29 @@ export default function Adjudication() {
         throw new Error("No se encontraron ingresantes válidos (regulares o adjudicados) para migrar. Operación abortada para proteger la tabla de participantes.");
       }
 
-      // 7. Limpiar participantes antiguos de esta modalidad solo tras confirmar que hay datos válidos a insertar
-      const { error: delErr } = await supabase
+      // 7. Limpiar participantes antiguos filtrando por ANIO/SEMESTRE primero y borrando por IDs (evita statement timeout sobre 90k+ filas)
+      const { data: existingPartIds, error: findDelErr } = await supabase
         .from("participantes")
-        .delete()
-        .eq("MODALIDAD", activeProcessName)
+        .select("id")
+        .eq("ANIO", anio)
         .eq("SEMESTRE", semestre)
-        .eq("ANIO", anio);
-      if (delErr) throw delErr;
+        .eq("MODALIDAD", activeProcessName);
+      if (findDelErr) throw findDelErr;
 
-      // 8. Insertar todos los ingresantes consolidados en bloques
-      const chunkSize = 100;
+      if (existingPartIds && existingPartIds.length > 0) {
+        const idsToDelete = existingPartIds.map((r: any) => r.id);
+        for (let i = 0; i < idsToDelete.length; i += 50) {
+          const idBatch = idsToDelete.slice(i, i + 50);
+          const { error: delErr } = await supabase
+            .from("participantes")
+            .delete()
+            .in("id", idBatch);
+          if (delErr) throw delErr;
+        }
+      }
+
+      // 8. Insertar todos los ingresantes consolidados en bloques pequeños (<=40) para evitar statement_timeout
+      const chunkSize = 40;
       for (let i = 0; i < finalIngresantes.length; i += chunkSize) {
         const chunk = finalIngresantes.slice(i, i + chunkSize);
         const { error: insErr } = await supabase.from("participantes").insert(chunk);
