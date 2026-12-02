@@ -53,6 +53,121 @@ export function formatMinutesHHMM(totalMinutes: number): string {
   return `${hrs.toString().padStart(2, '0')}h ${mins.toString().padStart(2, '0')}m`;
 }
 
+export function isRecoveryMethod(metodo?: string | null): boolean {
+  return Boolean(metodo && String(metodo).toUpperCase().startsWith('RECUPERACION'));
+}
+
+export interface AttendanceMarkLike {
+  tipo: 'INGRESO' | 'SALIDA';
+  fecha: string;
+  hora: string;
+  timestamp?: string;
+  metodo_validacion?: string;
+}
+
+export interface PairedAttendanceSession<T extends AttendanceMarkLike = AttendanceMarkLike> {
+  ingreso?: T;
+  salida?: T;
+  minutes: number;
+  isRecovery: boolean;
+}
+
+export interface DayPairedSummary<T extends AttendanceMarkLike = AttendanceMarkLike> {
+  sessions: PairedAttendanceSession<T>[];
+  totalMinutes: number;
+  normalMinutes: number;
+  recoveryMinutes: number;
+  completeSessions: number;
+  hasOpenSession: boolean;
+}
+
+/**
+ * Pairs chronological INGRESO -> SALIDA blocks for a single person/day so multiple shifts (normal + recovery) sum cleanly.
+ */
+export function pairDaySessions<T extends AttendanceMarkLike>(dayMarks: T[]): DayPairedSummary<T> {
+  const sorted = [...dayMarks].sort((a, b) => {
+    const hCmp = (a.hora || '').localeCompare(b.hora || '');
+    if (hCmp !== 0) return hCmp;
+    const tCmp = (a.timestamp || '').localeCompare(b.timestamp || '');
+    if (tCmp !== 0) return tCmp;
+    if (a.tipo === b.tipo) return 0;
+    return a.tipo === 'INGRESO' ? -1 : 1;
+  });
+
+  const sessions: PairedAttendanceSession<T>[] = [];
+  let openIn: T | null = null;
+
+  for (const mark of sorted) {
+    if (mark.tipo === 'INGRESO') {
+      if (openIn) {
+        sessions.push({
+          ingreso: openIn,
+          minutes: 0,
+          isRecovery: isRecoveryMethod(openIn.metodo_validacion),
+        });
+      }
+      openIn = mark;
+    } else if (mark.tipo === 'SALIDA') {
+      if (openIn) {
+        let mins = 0;
+        try {
+          const t1 = new Date(`${openIn.fecha}T${openIn.hora}`);
+          const t2 = new Date(`${mark.fecha}T${mark.hora}`);
+          const diffMs = t2.getTime() - t1.getTime();
+          if (diffMs > 0) mins = Math.floor(diffMs / 60000);
+        } catch {}
+        sessions.push({
+          ingreso: openIn,
+          salida: mark,
+          minutes: mins,
+          isRecovery: isRecoveryMethod(openIn.metodo_validacion) || isRecoveryMethod(mark.metodo_validacion),
+        });
+        openIn = null;
+      } else {
+        sessions.push({
+          salida: mark,
+          minutes: 0,
+          isRecovery: isRecoveryMethod(mark.metodo_validacion),
+        });
+      }
+    }
+  }
+
+  if (openIn) {
+    sessions.push({
+      ingreso: openIn,
+      minutes: 0,
+      isRecovery: isRecoveryMethod(openIn.metodo_validacion),
+    });
+  }
+
+  let totalMinutes = 0;
+  let normalMinutes = 0;
+  let recoveryMinutes = 0;
+  let completeSessions = 0;
+  let hasOpenSession = false;
+
+  for (const s of sessions) {
+    if (s.ingreso && s.salida) {
+      completeSessions++;
+      totalMinutes += s.minutes;
+      if (s.isRecovery) recoveryMinutes += s.minutes;
+      else normalMinutes += s.minutes;
+    } else if (s.ingreso && !s.salida) {
+      hasOpenSession = true;
+    }
+  }
+
+  return {
+    sessions,
+    totalMinutes,
+    normalMinutes,
+    recoveryMinutes,
+    completeSessions,
+    hasOpenSession,
+  };
+}
+
 function getLocalNowParts(): { todayStr: string; hhmm: string; cutoffLabel: string } {
   const now = new Date();
   const y = now.getFullYear();
@@ -148,24 +263,19 @@ export function buildScheduleAttendanceMatrix(
     let personTotalMinutes = 0;
     const cells: MatrixCellData[] = dates.map((dateStr) => {
       const dayMarks = attMap.get(`${s.dni}|${dateStr}`) || [];
-      const ingresos = dayMarks.filter((m) => m.tipo === 'INGRESO');
-      const salidas = dayMarks.filter((m) => m.tipo === 'SALIDA');
+      const summary = pairDaySessions(dayMarks);
       const shift = shiftByDate.get(dateStr);
 
-      if (ingresos.length > 0 && salidas.length > 0) {
-        const t1 = new Date(`${dateStr}T${ingresos[0].hora}`);
-        const t2 = new Date(`${dateStr}T${salidas[salidas.length - 1].hora}`);
-        const diffMs = t2.getTime() - t1.getTime();
-        const mins = diffMs > 0 ? Math.floor(diffMs / 60000) : 0;
-        personTotalMinutes += mins;
+      if (summary.completeSessions > 0) {
+        personTotalMinutes += summary.totalMinutes;
         return {
           status: 'ASISTIO',
-          label: `Asistió\n${formatMinutesHHMM(mins)}`,
-          minutes: mins,
+          label: `Asistió\n${formatMinutesHHMM(summary.totalMinutes)}`,
+          minutes: summary.totalMinutes,
         };
       }
 
-      if (ingresos.length > 0) {
+      if (summary.hasOpenSession) {
         return {
           status: 'SIN_SALIDA',
           label: 'Asistió\n(Sin salida)',

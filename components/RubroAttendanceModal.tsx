@@ -9,7 +9,10 @@ import { isElectronApp, getGatewayBaseUrl } from '../lib/fileGateway';
 import {
   buildScheduleAttendanceMatrix,
   exportScheduleAttendanceExcel,
-  exportScheduleAttendancePDF
+  exportScheduleAttendancePDF,
+  pairDaySessions,
+  isRecoveryMethod,
+  formatMinutesHHMM
 } from '../lib/attendanceScheduleReport';
 
 export interface RubroAttendanceRecord {
@@ -80,10 +83,18 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
+  // Kiosk Attendance Mode: Normal vs Recuperación de Horas (available for all kiosk operators)
+  const [kioskMode, setKioskMode] = useState<'NORMAL' | 'RECUPERACION'>('NORMAL');
+  const kioskModeRef = useRef<'NORMAL' | 'RECUPERACION'>('NORMAL');
+  useEffect(() => {
+    kioskModeRef.current = kioskMode;
+  }, [kioskMode]);
+
   // Signature modal state
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
   const [pendingPerson, setPendingPerson] = useState<PersonalSorteo | null>(null);
   const [pendingTipo, setPendingTipo] = useState<'INGRESO' | 'SALIDA'>('INGRESO');
+  const [pendingIsRecovery, setPendingIsRecovery] = useState(false);
   const [isDrawing, setIsDrawing] = useState(false);
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -96,7 +107,8 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     dni: '',
     tipo: 'INGRESO' as 'INGRESO' | 'SALIDA',
     fecha: new Date().toISOString().split('T')[0],
-    hora: new Date().toLocaleTimeString('en-GB', { hour12: false }).substring(0, 5)
+    hora: new Date().toLocaleTimeString('en-GB', { hour12: false }).substring(0, 5),
+    esRecuperacion: false
   });
   const manualCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [manualIsDrawing, setManualIsDrawing] = useState(false);
@@ -518,22 +530,16 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
 
           const todayStr = getTodayString();
           const todayPersonRecords = recordsRef.current.filter(r => r.dni === personMatch.dni && r.fecha === todayStr);
+          const resolution = resolveNextMarkAction(personMatch.nombres, todayPersonRecords, kioskModeRef.current);
 
-          let nextType: 'INGRESO' | 'SALIDA' = 'INGRESO';
-          if (todayPersonRecords.length === 0) {
-            nextType = 'INGRESO';
-          } else if (todayPersonRecords.length === 1 && todayPersonRecords[0].tipo === 'INGRESO') {
-            nextType = 'SALIDA';
-          } else if (todayPersonRecords.length >= 2) {
-            notify(`El personal ${personMatch.nombres} ya registró su INGRESO y SALIDA para el día de hoy.`, 'info');
+          if (!resolution.ok || !resolution.nextType) {
+            notify(resolution.message || 'No se pudo procesar la marcación.', 'info');
             setIdentifyStatus('IDLE');
-            setIdentifyMessage(`El personal ${personMatch.nombres} ya completó su asistencia de hoy.`);
+            setIdentifyMessage(resolution.shortStatus || 'Marcación omitida.');
             setTimeout(() => {
               if (isLoopActive.current) listenNextFingerprint(tList);
             }, 3000);
             return;
-          } else {
-            nextType = 'SALIDA';
           }
 
           // Pausar escucha mientras firma
@@ -542,7 +548,8 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
 
           // Abrir modal de firma directamente
           setPendingPerson(personMatch);
-          setPendingTipo(nextType);
+          setPendingTipo(resolution.nextType);
+          setPendingIsRecovery(Boolean(resolution.isRecovery));
           setBiometricMethod('HUELLA_Y_FIRMA');
           setModalStep('SIGNATURE');
           setSignatureModalOpen(true);
@@ -872,6 +879,75 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     setHasSignature(false);
   };
 
+  // Resolves next INGRESO / SALIDA mark cleanly for both Normal Shift and Recovery Hours modes
+  const resolveNextMarkAction = (
+    personName: string,
+    todayPersonRecords: RubroAttendanceRecord[],
+    mode: 'NORMAL' | 'RECUPERACION'
+  ): {
+    ok: boolean;
+    nextType?: 'INGRESO' | 'SALIDA';
+    isRecovery?: boolean;
+    message?: string;
+    shortStatus?: string;
+  } => {
+    const sortAsc = (arr: RubroAttendanceRecord[]) =>
+      [...arr].sort((a, b) => (a.hora || '').localeCompare(b.hora || '') || (a.timestamp || '').localeCompare(b.timestamp || ''));
+
+    const normalMarks = sortAsc(todayPersonRecords.filter(r => !isRecoveryMethod(r.metodo_validacion)));
+    const recMarks = sortAsc(todayPersonRecords.filter(r => isRecoveryMethod(r.metodo_validacion)));
+
+    if (mode === 'NORMAL') {
+      if (normalMarks.length === 0) {
+        return { ok: true, nextType: 'INGRESO', isRecovery: false };
+      }
+      if (normalMarks.length === 1 && normalMarks[0].tipo === 'INGRESO') {
+        return { ok: true, nextType: 'SALIDA', isRecovery: false };
+      }
+      if (normalMarks.length >= 2) {
+        return {
+          ok: false,
+          message: `El personal ${personName} ya registró su INGRESO y SALIDA normal hoy. Si viene a recuperar horas, cambie a "Recuperación de Horas".`,
+          shortStatus: `${personName} ya completó su jornada normal de hoy.`
+        };
+      }
+      return { ok: true, nextType: 'SALIDA', isRecovery: false };
+    }
+
+    // MODO RECUPERACIÓN DE HORAS
+    const normalSummary = pairDaySessions(normalMarks);
+    if (normalSummary.hasOpenSession) {
+      return {
+        ok: false,
+        message: `${personName} tiene una jornada normal abierta sin salida. Registre primero su SALIDA en "Jornada Normal".`,
+        shortStatus: `${personName} tiene turno normal abierto sin salida.`
+      };
+    }
+
+    const lastRec = recMarks[recMarks.length - 1];
+    if (!lastRec) {
+      return { ok: true, nextType: 'INGRESO', isRecovery: true };
+    }
+    if (lastRec.tipo === 'INGRESO') {
+      return { ok: true, nextType: 'SALIDA', isRecovery: true };
+    }
+
+    // Si ya marcó SALIDA de recuperación, permitir reingreso tras 3 min de enfriamiento anti-doble-toque
+    try {
+      const lastTs = new Date(`${lastRec.fecha}T${lastRec.hora}`).getTime();
+      const diffMs = Date.now() - lastTs;
+      if (!Number.isNaN(lastTs) && diffMs >= 0 && diffMs < 3 * 60 * 1000) {
+        return {
+          ok: false,
+          message: `${personName} marcó salida de recuperación hace menos de 3 minutos. Espere un momento antes de abrir otro ingreso.`,
+          shortStatus: `Enfriamiento activo para ${personName}.`
+        };
+      }
+    } catch {}
+
+    return { ok: true, nextType: 'INGRESO', isRecovery: true };
+  };
+
   // Validate DNI and trigger Signature modal
   const handleAttemptMark = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -894,25 +970,19 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
 
     const todayStr = getTodayString();
     const todayPersonRecords = recordsRef.current.filter(r => r.dni === personMatch.dni && r.fecha === todayStr);
+    const resolution = resolveNextMarkAction(personMatch.nombres, todayPersonRecords, kioskModeRef.current);
 
-    let nextType: 'INGRESO' | 'SALIDA' = 'INGRESO';
-
-    if (todayPersonRecords.length === 0) {
-      nextType = 'INGRESO';
-    } else if (todayPersonRecords.length === 1 && todayPersonRecords[0].tipo === 'INGRESO') {
-      nextType = 'SALIDA';
-    } else if (todayPersonRecords.length >= 2) {
-      notify(`El personal ${personMatch.nombres} ya registró su INGRESO y SALIDA para el día de hoy.`, 'info');
+    if (!resolution.ok || !resolution.nextType) {
+      notify(resolution.message || 'No se pudo procesar la marcación.', 'info');
       setDniInput('');
       return;
-    } else {
-      nextType = 'SALIDA';
     }
 
     // Detener sensor biométrico y autorizar pase directo a firma bajo método auditado MANUAL_DNI_ADMIN
     stopBiometricListening();
     setPendingPerson(personMatch);
-    setPendingTipo(nextType);
+    setPendingTipo(resolution.nextType);
+    setPendingIsRecovery(Boolean(resolution.isRecovery));
     setBiometricMethod('MANUAL_DNI_ADMIN');
     setModalStep('SIGNATURE');
     setSignatureModalOpen(true);
@@ -922,6 +992,7 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     stopBiometricListening();
     setSignatureModalOpen(false);
     setPendingPerson(null);
+    setPendingIsRecovery(false);
     setDniInput('');
 
     // Reanudar automáticamente la escucha biométrica para la siguiente persona
@@ -949,6 +1020,7 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     const now = new Date();
     const todayStr = getTodayString();
     const timeStr = now.toLocaleTimeString('en-GB', { hour12: false });
+    const finalMetodo = pendingIsRecovery ? `RECUPERACION_${biometricMethod}` : biometricMethod;
 
     const newRecord: RubroAttendanceRecord = {
       id: 'att_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
@@ -962,19 +1034,20 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
       firma: signatureBase64,
       timestamp: now.toISOString(),
       manual: false,
-      metodo_validacion: biometricMethod
+      metodo_validacion: finalMetodo
     };
 
     const updatedRecords = [newRecord, ...records];
     saveRecordsLocallyAndRemote(updatedRecords, newRecord);
 
     notify(
-      `¡Marca de ${pendingTipo} registrada con éxito para ${pendingPerson.nombres}!`,
+      `¡Marca de ${pendingTipo}${pendingIsRecovery ? ' (RECUPERACIÓN)' : ''} registrada con éxito para ${pendingPerson.nombres}!`,
       'success'
     );
 
     handleCloseSignatureModal();
     setPendingPerson(null);
+    setPendingIsRecovery(false);
     setDniInput('');
   };
 
@@ -1012,7 +1085,7 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
       firma: finalFirma,
       timestamp: timestampIso,
       manual: true,
-      metodo_validacion: 'MANUAL'
+      metodo_validacion: manualForm.esRecuperacion ? 'RECUPERACION_MANUAL' : 'MANUAL'
     };
 
     const updatedRecords = [newRecord, ...records];
@@ -1024,7 +1097,8 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
       dni: '',
       tipo: 'INGRESO',
       fecha: getTodayString(),
-      hora: new Date().toLocaleTimeString('en-GB', { hour12: false }).substring(0, 5)
+      hora: new Date().toLocaleTimeString('en-GB', { hour12: false }).substring(0, 5),
+      esRecuperacion: false
     });
   };
 
@@ -1078,32 +1152,24 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     return Array.from(datesSet).sort((a, b) => b.localeCompare(a)); // desc
   };
 
-  // Helper to calculate total hours worked for a person across given dates
+  // Helper to calculate total hours worked for a person across given dates (summing normal + recovery sessions)
   const calculatePersonTotalMinutes = (dni: string, datesToEvaluate: string[]) => {
     let totalMinutes = 0;
     let daysAttended = 0;
 
     datesToEvaluate.forEach(dateStr => {
       const personRecords = records.filter(r => r.dni === dni && r.fecha === dateStr);
-      const inRec = personRecords.find(r => r.tipo === 'INGRESO');
-      const outRec = personRecords.find(r => r.tipo === 'SALIDA');
-      if (inRec) daysAttended++;
-      if (inRec && outRec) {
-        try {
-          const t1 = new Date(`${inRec.fecha}T${inRec.hora}`);
-          const t2 = new Date(`${outRec.fecha}T${outRec.hora}`);
-          const diffMs = t2.getTime() - t1.getTime();
-          if (diffMs > 0) {
-            totalMinutes += Math.floor(diffMs / (1000 * 60));
-          }
-        } catch (e) {}
+      const summary = pairDaySessions(personRecords);
+      if (personRecords.some(r => r.tipo === 'INGRESO')) {
+        daysAttended++;
       }
+      totalMinutes += summary.totalMinutes;
     });
 
     const hours = Math.floor(totalMinutes / 60);
     const mins = totalMinutes % 60;
     const decimalHours = (totalMinutes / 60).toFixed(2);
-    const formatted = `${hours.toString().padStart(2, '0')}h ${mins.toString().padStart(2, '0')}m`;
+    const formatted = formatMinutesHHMM(totalMinutes);
 
     return {
       totalMinutes,
@@ -1116,7 +1182,7 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     };
   };
 
-  // Multi-dimensional calculation of attendance per person & date
+  // Multi-dimensional calculation of attendance per person, date & session
   interface AttendanceRow {
     num: number;
     fecha: string;
@@ -1132,11 +1198,15 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     salidaRecord?: RubroAttendanceRecord;
     horasTrabajadas: string;
     totalHorasPersona: string;
+    decimalHoursPersona: string;
+    daysAttendedPersona: number;
+    totalMinutesPersona: number;
     totalMinutes: number;
+    esRecuperacion: boolean;
     estado: 'COMPLETO' | 'EN CURSO' | 'INASISTENTE';
   }
 
-  const getFilteredAttendanceRows = (): AttendanceRow[] => {
+  const buildAttendanceReportDataset = () => {
     const datesToEvaluate = selectedDateFilter === 'ALL'
       ? getUniqueDates()
       : [selectedDateFilter];
@@ -1161,11 +1231,10 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
       );
     }
 
-    // Ordenar rigurosamente por Grupo (Grupo 1, Grupo 2, Grupo 3), luego por orden_persona y alfabéticamente
     filteredPersonnel.sort((a, b) => {
       const infoA = getPersonScheduleInfo(a, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
       const infoB = getPersonScheduleInfo(b, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-      
+
       const grpComp = infoA.grupo.localeCompare(infoB.grupo, undefined, { numeric: true });
       if (grpComp !== 0) return grpComp;
 
@@ -1176,169 +1245,117 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
       return a.nombres.localeCompare(b.nombres);
     });
 
-    // Precompute person totals for evaluated dates
-    const personTotalsMap = new Map<string, { formatted: string; formattedFull: string }>();
+    const personTotalsMap = new Map<
+      string,
+      { totalMinutes: number; formatted: string; decimalHours: string; daysAttended: number }
+    >();
     filteredPersonnel.forEach(s => {
       const res = calculatePersonTotalMinutes(s.dni, datesToEvaluate);
       personTotalsMap.set(s.dni, {
-        formatted: res.formatted,
-        formattedFull: res.formattedFull
-      });
-    });
-
-    const rows: AttendanceRow[] = [];
-    let rowCounter = 1;
-
-    // Loop through evaluated dates
-    datesToEvaluate.forEach(dateStr => {
-      filteredPersonnel.forEach(s => {
-        const personRecords = records.filter(r => r.dni === s.dni && r.fecha === dateStr);
-
-        const ingresoRecord = personRecords.find(r => r.tipo === 'INGRESO');
-        const salidaRecord = personRecords.find(r => r.tipo === 'SALIDA');
-
-        let horasTrabajadasStr = '00:00';
-        let totalMinutes = 0;
-
-        if (ingresoRecord && salidaRecord) {
-          try {
-            const t1 = new Date(`${ingresoRecord.fecha}T${ingresoRecord.hora}`);
-            const t2 = new Date(`${salidaRecord.fecha}T${salidaRecord.hora}`);
-            const diffMs = t2.getTime() - t1.getTime();
-            if (diffMs > 0) {
-              totalMinutes = Math.floor(diffMs / (1000 * 60));
-              const hrs = Math.floor(totalMinutes / 60);
-              const mins = totalMinutes % 60;
-              horasTrabajadasStr = `${hrs.toString().padStart(2, '0')}h ${mins.toString().padStart(2, '0')}m`;
-            }
-          } catch (e) {
-            horasTrabajadasStr = 'Error';
-          }
-        }
-
-        let estado: 'COMPLETO' | 'EN CURSO' | 'INASISTENTE' = 'INASISTENTE';
-        if (ingresoRecord && salidaRecord) estado = 'COMPLETO';
-        else if (ingresoRecord) estado = 'EN CURSO';
-
-        const totals = personTotalsMap.get(s.dni) || { formatted: '00h 00m', formattedFull: '00h 00m (0.00 hrs)' };
-
-        const schedInfo = getPersonScheduleInfo(s, dateStr);
-
-        rows.push({
-          num: rowCounter++,
-          fecha: dateStr,
-          dni: s.dni,
-          nombre: s.nombres,
-          cargo: s.cargo,
-          grupo: schedInfo.grupo,
-          turno: schedInfo.turno,
-          ordenPersona: schedInfo.ordenPersona,
-          ingreso: ingresoRecord ? ingresoRecord.hora : '-',
-          salida: salidaRecord ? salidaRecord.hora : '-',
-          ingresoRecord,
-          salidaRecord,
-          horasTrabajadas: horasTrabajadasStr,
-          totalHorasPersona: totals.formatted,
-          totalMinutes,
-          estado
-        });
-      });
-    });
-
-    return rows;
-  };
-
-  // Export Hours Report to Excel in a SINGLE SHEET
-  const handleExportExcel = () => {
-    const workbook = XLSX.utils.book_new();
-    const dates = selectedDateFilter === 'ALL' ? getUniqueDates() : [selectedDateFilter];
-
-    let personnel = [...eligibleSorteos];
-    if (selectedGroupFilter !== 'ALL') {
-      personnel = personnel.filter(s => {
-        const info = getPersonScheduleInfo(s, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-        return info.grupo === selectedGroupFilter;
-      });
-    }
-    if (selectedPersonFilter !== 'ALL') {
-      personnel = personnel.filter(s => s.dni === selectedPersonFilter);
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      personnel = personnel.filter(s => s.nombres.toLowerCase().includes(q) || s.dni.includes(q));
-    }
-
-    personnel.sort((a, b) => {
-      const infoA = getPersonScheduleInfo(a, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-      const infoB = getPersonScheduleInfo(b, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-      const grpComp = infoA.grupo.localeCompare(infoB.grupo, undefined, { numeric: true });
-      if (grpComp !== 0) return grpComp;
-      if (infoA.ordenPersona !== infoB.ordenPersona) return infoA.ordenPersona - infoB.ordenPersona;
-      return a.nombres.localeCompare(b.nombres);
-    });
-
-    // Precalculate total hours per person across evaluated dates
-    const personTotalsMap = new Map<string, { formatted: string; decimalHours: string; daysAttended: number }>();
-    personnel.forEach(s => {
-      const res = calculatePersonTotalMinutes(s.dni, dates);
-      personTotalsMap.set(s.dni, {
+        totalMinutes: res.totalMinutes,
         formatted: res.formatted,
         decimalHours: res.decimalHours,
         daysAttended: res.daysAttended
       });
     });
 
-    const excelRows: any[] = [];
-    let rowIdx = 1;
+    const rows: AttendanceRow[] = [];
+    let rowCounter = 1;
 
-    dates.forEach(dateStr => {
-      personnel.forEach(s => {
+    datesToEvaluate.forEach(dateStr => {
+      filteredPersonnel.forEach(s => {
         const personRecords = records.filter(r => r.dni === s.dni && r.fecha === dateStr);
-        const ingresoRecord = personRecords.find(r => r.tipo === 'INGRESO');
-        const salidaRecord = personRecords.find(r => r.tipo === 'SALIDA');
-
-        let horasJornadaStr = '00:00';
-        if (ingresoRecord && salidaRecord) {
-          try {
-            const t1 = new Date(`${ingresoRecord.fecha}T${ingresoRecord.hora}`);
-            const t2 = new Date(`${salidaRecord.fecha}T${salidaRecord.hora}`);
-            const diffMs = t2.getTime() - t1.getTime();
-            if (diffMs > 0) {
-              const totalMinutes = Math.floor(diffMs / (1000 * 60));
-              const hrs = Math.floor(totalMinutes / 60);
-              const mins = totalMinutes % 60;
-              horasJornadaStr = `${hrs.toString().padStart(2, '0')}h ${mins.toString().padStart(2, '0')}m`;
-            }
-          } catch (e) {
-            horasJornadaStr = 'Error';
-          }
-        }
-
-        let estado = 'INASISTENTE';
-        if (ingresoRecord && salidaRecord) estado = 'COMPLETO';
-        else if (ingresoRecord) estado = 'EN CURSO';
-
-        const totals = personTotalsMap.get(s.dni) || { formatted: '00h 00m', decimalHours: '0.00', daysAttended: 0 };
-
+        const summary = pairDaySessions(personRecords);
+        const totals = personTotalsMap.get(s.dni) || {
+          totalMinutes: 0,
+          formatted: '00h 00m',
+          decimalHours: '0.00',
+          daysAttended: 0
+        };
         const schedInfo = getPersonScheduleInfo(s, dateStr);
-        excelRows.push({
-          'N°': rowIdx++,
-          'FECHA': dateStr,
-          'GRUPO': schedInfo.grupo,
-          'TURNO': schedInfo.turno || 'Sin turno',
-          'DNI': s.dni,
-          'NOMBRES Y APELLIDOS': s.nombres,
-          'CARGO / RUBRO': s.cargo,
-          'HORA INGRESO': ingresoRecord ? ingresoRecord.hora : '-',
-          'FIRMA INGRESO': ingresoRecord?.firma ? 'REGISTRADA' : 'SIN FIRMA',
-          'HORA SALIDA': salidaRecord ? salidaRecord.hora : '-',
-          'FIRMA SALIDA': salidaRecord?.firma ? 'REGISTRADA' : 'SIN FIRMA',
-          'HORAS CUMPLIDAS (JORNADA)': horasJornadaStr,
-          'TOTAL HORAS CUMPLIDAS (PERSONA)': `${totals.formatted} (${totals.decimalHours} hrs)`,
-          'ESTADO ASISTENCIA': estado
-        });
+
+        if (summary.sessions.length === 0) {
+          rows.push({
+            num: rowCounter++,
+            fecha: dateStr,
+            dni: s.dni,
+            nombre: s.nombres,
+            cargo: s.cargo,
+            grupo: schedInfo.grupo,
+            turno: schedInfo.turno,
+            ordenPersona: schedInfo.ordenPersona,
+            ingreso: '-',
+            salida: '-',
+            horasTrabajadas: '00:00',
+            totalHorasPersona: totals.formatted,
+            decimalHoursPersona: totals.decimalHours,
+            daysAttendedPersona: totals.daysAttended,
+            totalMinutesPersona: totals.totalMinutes,
+            totalMinutes: 0,
+            esRecuperacion: false,
+            estado: 'INASISTENTE'
+          });
+        } else {
+          summary.sessions.forEach(sess => {
+            const hasIn = Boolean(sess.ingreso);
+            const hasOut = Boolean(sess.salida);
+            const estado: 'COMPLETO' | 'EN CURSO' | 'INASISTENTE' =
+              hasIn && hasOut ? 'COMPLETO' : hasIn ? 'EN CURSO' : 'INASISTENTE';
+
+            rows.push({
+              num: rowCounter++,
+              fecha: dateStr,
+              dni: s.dni,
+              nombre: s.nombres,
+              cargo: s.cargo,
+              grupo: schedInfo.grupo,
+              turno: schedInfo.turno,
+              ordenPersona: schedInfo.ordenPersona,
+              ingreso: sess.ingreso ? sess.ingreso.hora : '-',
+              salida: sess.salida ? sess.salida.hora : '-',
+              ingresoRecord: sess.ingreso,
+              salidaRecord: sess.salida,
+              horasTrabajadas: hasIn && hasOut ? formatMinutesHHMM(sess.minutes) : '00:00',
+              totalHorasPersona: totals.formatted,
+              decimalHoursPersona: totals.decimalHours,
+              daysAttendedPersona: totals.daysAttended,
+              totalMinutesPersona: totals.totalMinutes,
+              totalMinutes: sess.minutes,
+              esRecuperacion: sess.isRecovery,
+              estado
+            });
+          });
+        }
       });
     });
+
+    return { datesToEvaluate, filteredPersonnel, personTotalsMap, rows };
+  };
+
+  const getFilteredAttendanceRows = (): AttendanceRow[] => buildAttendanceReportDataset().rows;
+
+  // Export Hours Report to Excel in a SINGLE SHEET
+  const handleExportExcel = () => {
+    const workbook = XLSX.utils.book_new();
+    const { rows } = buildAttendanceReportDataset();
+
+    const excelRows = rows.map((row, idx) => ({
+      'N°': idx + 1,
+      'FECHA': row.fecha,
+      'GRUPO': row.grupo,
+      'TURNO': row.turno || 'Sin turno',
+      'TIPO JORNADA': row.estado === 'INASISTENTE' ? '-' : row.esRecuperacion ? 'RECUPERACIÓN' : 'NORMAL',
+      'DNI': row.dni,
+      'NOMBRES Y APELLIDOS': row.nombre,
+      'CARGO / RUBRO': row.cargo,
+      'HORA INGRESO': row.ingreso,
+      'FIRMA INGRESO': row.ingresoRecord?.firma ? 'REGISTRADA' : 'SIN FIRMA',
+      'HORA SALIDA': row.salida,
+      'FIRMA SALIDA': row.salidaRecord?.firma ? 'REGISTRADA' : 'SIN FIRMA',
+      'HORAS CUMPLIDAS (JORNADA)': row.horasTrabajadas,
+      'TOTAL HORAS CUMPLIDAS (PERSONA)': `${row.totalHorasPersona} (${row.decimalHoursPersona} hrs)`,
+      'ESTADO ASISTENCIA': row.estado
+    }));
 
     const worksheet = XLSX.utils.json_to_sheet(excelRows);
 
@@ -1346,6 +1363,9 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
     worksheet['!cols'] = [
       { wch: 6 },  // N°
       { wch: 14 }, // FECHA
+      { wch: 12 }, // GRUPO
+      { wch: 16 }, // TURNO
+      { wch: 15 }, // TIPO JORNADA
       { wch: 12 }, // DNI
       { wch: 36 }, // NOMBRES Y APELLIDOS
       { wch: 32 }, // CARGO / RUBRO
@@ -1367,43 +1387,8 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
   // Export Hours Report to PDF with Signatures and Total Hours Completed per Person
   const handleExportPDF = () => {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-    const dates = selectedDateFilter === 'ALL' ? getUniqueDates() : [selectedDateFilter];
-
-    let personnel = [...eligibleSorteos];
-    if (selectedGroupFilter !== 'ALL') {
-      personnel = personnel.filter(s => {
-        const info = getPersonScheduleInfo(s, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-        return info.grupo === selectedGroupFilter;
-      });
-    }
-    if (selectedPersonFilter !== 'ALL') {
-      personnel = personnel.filter(s => s.dni === selectedPersonFilter);
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      personnel = personnel.filter(s => s.nombres.toLowerCase().includes(q) || s.dni.includes(q));
-    }
-
-    personnel.sort((a, b) => {
-      const infoA = getPersonScheduleInfo(a, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-      const infoB = getPersonScheduleInfo(b, selectedDateFilter === 'ALL' ? undefined : selectedDateFilter);
-      const grpComp = infoA.grupo.localeCompare(infoB.grupo, undefined, { numeric: true });
-      if (grpComp !== 0) return grpComp;
-      if (infoA.ordenPersona !== infoB.ordenPersona) return infoA.ordenPersona - infoB.ordenPersona;
-      return a.nombres.localeCompare(b.nombres);
-    });
-
-    // Precalculate total hours per person across evaluated dates
-    const personTotalsMap = new Map<string, { totalMinutes: number; formatted: string; decimalHours: string; daysAttended: number }>();
-    personnel.forEach(s => {
-      const res = calculatePersonTotalMinutes(s.dni, dates);
-      personTotalsMap.set(s.dni, {
-        totalMinutes: res.totalMinutes,
-        formatted: res.formatted,
-        decimalHours: res.decimalHours,
-        daysAttended: res.daysAttended
-      });
-    });
+    const { datesToEvaluate: dates, filteredPersonnel: personnel, personTotalsMap, rows } =
+      buildAttendanceReportDataset();
 
     dates.forEach((dateStr, pageIndex) => {
       if (pageIndex > 0) {
@@ -1419,55 +1404,31 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
       doc.text(`Proceso: ${procesoName} | Cargo: ${cargo} | Generado: ${new Date().toLocaleString()}`, 14, 20);
 
       const rowsMeta: { firmaIn?: string; firmaOut?: string }[] = [];
+      const dayRows = rows.filter(r => r.fecha === dateStr);
 
-      const tableBody = personnel.map((s, index) => {
-        const personRecords = records.filter(r => r.dni === s.dni && r.fecha === dateStr);
-        const ingresoRecord = personRecords.find(r => r.tipo === 'INGRESO');
-        const salidaRecord = personRecords.find(r => r.tipo === 'SALIDA');
-
-        let horasJornadaStr = '00:00';
-        if (ingresoRecord && salidaRecord) {
-          try {
-            const t1 = new Date(`${ingresoRecord.fecha}T${ingresoRecord.hora}`);
-            const t2 = new Date(`${salidaRecord.fecha}T${salidaRecord.hora}`);
-            const diffMs = t2.getTime() - t1.getTime();
-            if (diffMs > 0) {
-              const totalMinutes = Math.floor(diffMs / (1000 * 60));
-              const hrs = Math.floor(totalMinutes / 60);
-              const mins = totalMinutes % 60;
-              horasJornadaStr = `${hrs.toString().padStart(2, '0')}h ${mins.toString().padStart(2, '0')}m`;
-            }
-          } catch (e) {
-            horasJornadaStr = 'Error';
-          }
-        }
-
-        let estado = 'INASISTENTE';
-        if (ingresoRecord && salidaRecord) estado = 'COMPLETO';
-        else if (ingresoRecord) estado = 'EN CURSO';
-
-        const totals = personTotalsMap.get(s.dni) || { totalMinutes: 0, formatted: '00h 00m', decimalHours: '0.00', daysAttended: 0 };
-
+      const tableBody = dayRows.map((r, index) => {
         rowsMeta.push({
-          firmaIn: ingresoRecord?.firma,
-          firmaOut: salidaRecord?.firma
+          firmaIn: r.ingresoRecord?.firma,
+          firmaOut: r.salidaRecord?.firma
         });
 
-        const schedInfo = getPersonScheduleInfo(s, dateStr);
-        const displayName = schedInfo.grupo && schedInfo.grupo !== 'Sin Grupo'
-          ? `${s.nombres}\n[${schedInfo.grupo}${schedInfo.turno ? ` - ${schedInfo.turno}` : ''}]`
-          : s.nombres;
+        const groupTag = r.grupo && r.grupo !== 'Sin Grupo'
+          ? `[${r.grupo}${r.turno ? ` - ${r.turno}` : ''}]`
+          : '';
+        const recTag = r.esRecuperacion ? ' [RECUPERACIÓN]' : '';
+        const displayName = groupTag || recTag ? `${r.nombre}\n${groupTag}${recTag}`.trim() : r.nombre;
+
         return [
           index + 1,
-          s.dni,
+          r.dni,
           displayName,
-          ingresoRecord ? ingresoRecord.hora : '-',
-          ingresoRecord?.firma ? '' : '-', // Space for image
-          salidaRecord ? salidaRecord.hora : '-',
-          salidaRecord?.firma ? '' : '-',  // Space for image
-          horasJornadaStr,
-          totals.formatted,
-          estado
+          r.ingreso,
+          r.ingresoRecord?.firma ? '' : '-', // Space for image
+          r.salida,
+          r.salidaRecord?.firma ? '' : '-',  // Space for image
+          r.horasTrabajadas,
+          r.totalHorasPersona,
+          r.estado
         ];
       });
 
@@ -1695,12 +1656,53 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                 <div className="bg-white rounded-3xl p-8 border border-slate-200/80 shadow-sm text-center flex flex-col items-center justify-center relative overflow-hidden">
                   
                   {/* Decorative institutional bar */}
-                  <div className="absolute top-0 left-0 right-0 h-2.5 bg-gradient-to-r from-rose-600 via-indigo-600 to-emerald-500" />
+                  <div className={`absolute top-0 left-0 right-0 h-2.5 ${
+                    kioskMode === 'RECUPERACION'
+                      ? 'bg-gradient-to-r from-violet-600 via-indigo-600 to-fuchsia-500'
+                      : 'bg-gradient-to-r from-rose-600 via-indigo-600 to-emerald-500'
+                  }`} />
+
+                  {/* Selector público de modo de marcado (disponible para todo operador y admin) */}
+                  <div className="mb-3 inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/90 shadow-inner">
+                    <button
+                      type="button"
+                      onClick={() => setKioskMode('NORMAL')}
+                      className={`px-3.5 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 ${
+                        kioskMode === 'NORMAL'
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[15px]">schedule</span>
+                      Jornada Normal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKioskMode('RECUPERACION')}
+                      className={`px-3.5 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 ${
+                        kioskMode === 'RECUPERACION'
+                          ? 'bg-violet-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-violet-700'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[15px]">more_time</span>
+                      Recuperación de Horas
+                    </button>
+                  </div>
+
+                  {kioskMode === 'RECUPERACION' && (
+                    <div className="mb-2 px-3.5 py-1.5 rounded-xl bg-violet-50 border border-violet-200 text-violet-800 text-[11px] font-bold flex items-center gap-1.5 max-w-md">
+                      <span className="material-symbols-outlined text-[15px] text-violet-600">info</span>
+                      <span>Modo Recuperación activo: permite nuevo ingreso/salida en el mismo día.</span>
+                    </div>
+                  )}
 
                   {/* Visual Sensor Hologram / LED Animation */}
                   <div className="relative my-3 flex items-center justify-center">
                     {(identifyStatus === 'SCANNING' || identifyStatus === 'LISTENING') && (
-                      <div className="absolute w-28 h-28 rounded-full bg-emerald-500/20 animate-ping" />
+                      <div className={`absolute w-28 h-28 rounded-full animate-ping ${
+                        kioskMode === 'RECUPERACION' ? 'bg-violet-500/20' : 'bg-emerald-500/20'
+                      }`} />
                     )}
                     {identifyStatus === 'SUCCESS' && (
                       <div className="absolute w-28 h-28 rounded-full bg-emerald-500/30 animate-pulse" />
@@ -1717,7 +1719,9 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                         : identifyStatus === 'ERROR'
                         ? 'bg-amber-500 border-amber-600 text-white shadow-amber-500/30'
                         : isListeningBiometric
-                        ? 'bg-gradient-to-br from-emerald-600 to-teal-700 border-emerald-400 text-white ring-8 ring-emerald-100 shadow-emerald-500/20'
+                        ? kioskMode === 'RECUPERACION'
+                          ? 'bg-gradient-to-br from-violet-600 to-indigo-700 border-violet-400 text-white ring-8 ring-violet-100 shadow-violet-500/20'
+                          : 'bg-gradient-to-br from-emerald-600 to-teal-700 border-emerald-400 text-white ring-8 ring-emerald-100 shadow-emerald-500/20'
                         : 'bg-slate-100 border-slate-300 text-slate-400'
                     }`}>
                       <span className="material-symbols-outlined text-5xl">
@@ -1809,7 +1813,13 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setManualModalOpen(true)}
+                              onClick={() => {
+                                setManualForm(prev => ({
+                                  ...prev,
+                                  esRecuperacion: kioskMode === 'RECUPERACION'
+                                }));
+                                setManualModalOpen(true);
+                              }}
                               className="px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 text-amber-900 font-bold text-[10px] uppercase border border-amber-300 transition-all shadow-sm flex items-center gap-1"
                               title="Regularización Manual con Sello"
                             >
@@ -1905,19 +1915,25 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                         </div>
 
                         <div className="text-right flex flex-col items-end">
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1 flex-wrap justify-end">
                             <span className={`text-[9px] font-black px-2 py-0.5 rounded-md uppercase tracking-wider ${
                               r.tipo === 'INGRESO' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'
                             }`}>
                               {r.tipo}
                             </span>
-                            {r.metodo_validacion === 'HUELLA_Y_FIRMA' && (
+                            {isRecoveryMethod(r.metodo_validacion) && (
+                              <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md uppercase tracking-wider bg-violet-100 text-violet-800 border border-violet-300 flex items-center gap-0.5" title="Marcación de Recuperación de Horas">
+                                <span className="material-symbols-outlined text-[11px]">more_time</span>
+                                Recup.
+                              </span>
+                            )}
+                            {(r.metodo_validacion === 'HUELLA_Y_FIRMA' || r.metodo_validacion === 'RECUPERACION_HUELLA_FIRMA') && (
                               <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-0.5" title="Validado con Huella Digital">
                                 <span className="material-symbols-outlined text-[11px]">fingerprint</span>
                                 Huella
                               </span>
                             )}
-                            {r.metodo_validacion === 'MANUAL_DNI_ADMIN' && (
+                            {(r.metodo_validacion === 'MANUAL_DNI_ADMIN' || r.metodo_validacion === 'RECUPERACION_MANUAL_DNI') && (
                               <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md uppercase tracking-wider bg-amber-50 text-amber-800 border border-amber-300 flex items-center gap-0.5" title="Ingreso excepcional por DNI autorizado por Administrador">
                                 <span className="material-symbols-outlined text-[11px]">admin_panel_settings</span>
                                 DNI Admin
@@ -2143,7 +2159,7 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                         const hasGroups = availableGroups.length > 0 && row.grupo && row.grupo !== 'Sin Grupo';
 
                         return (
-                          <React.Fragment key={`${row.fecha}_${row.dni}`}>
+                          <React.Fragment key={`${row.fecha}_${row.dni}_${row.num}`}>
                             {isNewGroup && hasGroups && (
                               <tr className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white border-y border-indigo-900/60 shadow-inner">
                                 <td colSpan={10} className="py-2.5 px-4">
@@ -2175,6 +2191,11 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                                   {row.grupo && row.grupo !== 'Sin Grupo' && (
                                     <span className="text-[9px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded uppercase">
                                       {row.grupo}
+                                    </span>
+                                  )}
+                                  {row.esRecuperacion && (
+                                    <span className="text-[9px] font-black text-violet-800 bg-violet-100 border border-violet-300 px-1.5 py-0.5 rounded uppercase">
+                                      RECUPERACIÓN
                                     </span>
                                   )}
                                 </div>
@@ -2254,7 +2275,17 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                 <span className="material-symbols-outlined text-rose-500 text-2xl">draw</span>
                 <div>
                   <h3 className="font-black text-sm uppercase text-white">Firma Digital de Asistencia</h3>
-                  <p className="text-xs text-slate-400 font-medium">REGISTRANDO: <span className={`font-black ${pendingTipo === 'INGRESO' ? 'text-emerald-400' : 'text-amber-400'}`}>{pendingTipo}</span></p>
+                  <p className="text-xs text-slate-400 font-medium">
+                    REGISTRANDO:{' '}
+                    <span className={`font-black ${pendingTipo === 'INGRESO' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {pendingTipo}
+                    </span>
+                    {pendingIsRecovery && (
+                      <span className="ml-2 px-2 py-0.5 rounded bg-violet-600 text-white text-[10px] font-black uppercase">
+                        Recuperación de Horas
+                      </span>
+                    )}
+                  </p>
                 </div>
               </div>
               <button onClick={() => handleCloseSignatureModal()} className="text-slate-400 hover:text-white">
@@ -2434,6 +2465,16 @@ export const RubroAttendanceModal: React.FC<RubroAttendanceModalProps> = ({
                   <option value="SALIDA">SALIDA</option>
                 </select>
               </div>
+
+              <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-violet-200 bg-violet-50/70 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={manualForm.esRecuperacion}
+                  onChange={e => setManualForm({ ...manualForm, esRecuperacion: e.target.checked })}
+                  className="rounded border-violet-300 text-violet-600 focus:ring-violet-500"
+                />
+                <span className="font-bold text-violet-900">Marcación de Recuperación de Horas</span>
+              </label>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
