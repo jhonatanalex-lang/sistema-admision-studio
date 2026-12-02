@@ -10,6 +10,8 @@ export interface MatrixCellData {
   status: CellStatus;
   label: string;
   minutes: number;
+  normalMinutes?: number;
+  recoveryMinutes?: number;
 }
 
 export interface MatrixPersonRow {
@@ -18,6 +20,7 @@ export interface MatrixPersonRow {
   orden: number;
   cells: MatrixCellData[];
   totalMinutes: number;
+  totalRecoveryMinutes?: number;
   totalFormatted: string;
 }
 
@@ -261,6 +264,7 @@ export function buildScheduleAttendanceMatrix(
     });
 
     let personTotalMinutes = 0;
+    let personRecoveryMinutes = 0;
     const cells: MatrixCellData[] = dates.map((dateStr) => {
       const dayMarks = attMap.get(`${s.dni}|${dateStr}`) || [];
       const summary = pairDaySessions(dayMarks);
@@ -268,10 +272,19 @@ export function buildScheduleAttendanceMatrix(
 
       if (summary.completeSessions > 0) {
         personTotalMinutes += summary.totalMinutes;
+        personRecoveryMinutes += summary.recoveryMinutes;
+        const recTag =
+          summary.recoveryMinutes > 0
+            ? summary.normalMinutes > 0
+              ? `\n(+${formatMinutesHHMM(summary.recoveryMinutes)} rec.)`
+              : '\n(solo recup.)'
+            : '';
         return {
           status: 'ASISTIO',
-          label: `Asistió\n${formatMinutesHHMM(summary.totalMinutes)}`,
+          label: `Asistió\n${formatMinutesHHMM(summary.totalMinutes)}${recTag}`,
           minutes: summary.totalMinutes,
+          normalMinutes: summary.normalMinutes,
+          recoveryMinutes: summary.recoveryMinutes,
         };
       }
 
@@ -317,6 +330,7 @@ export function buildScheduleAttendanceMatrix(
       orden: ordenPersona,
       cells,
       totalMinutes: personTotalMinutes,
+      totalRecoveryMinutes: personRecoveryMinutes,
       totalFormatted: formatMinutesHHMM(personTotalMinutes),
     });
     groupMap.set(groupName, list);
@@ -437,7 +451,8 @@ export async function exportScheduleAttendanceExcel(
         fgColor: { argb: uIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC' },
       };
 
-      ws.getRow(currRow).height = 30;
+      const hasRecInRow = person.cells.some((c) => (c.recoveryMinutes || 0) > 0);
+      ws.getRow(currRow).height = hasRecInRow ? 36 : 30;
 
       const cNum = ws.getCell(currRow, 2);
       cNum.value = uIdx + 1;
@@ -455,25 +470,45 @@ export async function exportScheduleAttendanceExcel(
 
       person.cells.forEach((cellData, dIdx) => {
         const cell = ws.getCell(currRow, 4 + dIdx);
-        cell.value = cellData.label;
         cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         cell.border = rowBorder;
 
-        if (cellData.status === 'ASISTIO') {
-          cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF166534' } };
+        if (cellData.status === 'ASISTIO' && (cellData.recoveryMinutes || 0) > 0) {
+          const recSub =
+            (cellData.normalMinutes || 0) > 0
+              ? `\n(+${formatMinutesHHMM(cellData.recoveryMinutes || 0)} rec.)`
+              : '\n(solo recup.)';
+          cell.value = {
+            richText: [
+              {
+                text: `Asistió\n${formatMinutesHHMM(cellData.minutes)}`,
+                font: { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF166534' } },
+              },
+              {
+                text: recSub,
+                font: { name: 'Calibri', size: 7.5, italic: true, bold: true, color: { argb: 'FF6D28D9' } },
+              },
+            ],
+          };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
-        } else if (cellData.status === 'SIN_SALIDA') {
-          cell.font = { name: 'Calibri', size: 8.5, bold: true, color: { argb: 'FF92400E' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF8E1' } };
-        } else if (cellData.status === 'INASISTENTE') {
-          cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEBEE' } };
-        } else if (cellData.status === 'FERIADO') {
-          cell.font = { name: 'Calibri', size: 8, bold: true, color: { argb: 'FF92400E' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
         } else {
-          cell.font = { name: 'Calibri', size: 8.5, italic: true, color: { argb: 'FF64748B' } };
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.value = cellData.label;
+          if (cellData.status === 'ASISTIO') {
+            cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF166534' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F5E9' } };
+          } else if (cellData.status === 'SIN_SALIDA') {
+            cell.font = { name: 'Calibri', size: 8.5, bold: true, color: { argb: 'FF92400E' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF8E1' } };
+          } else if (cellData.status === 'INASISTENTE') {
+            cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEBEE' } };
+          } else if (cellData.status === 'FERIADO') {
+            cell.font = { name: 'Calibri', size: 8, bold: true, color: { argb: 'FF92400E' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+          } else {
+            cell.font = { name: 'Calibri', size: 8.5, italic: true, color: { argb: 'FF64748B' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          }
         }
       });
 
@@ -512,7 +547,7 @@ export async function exportScheduleAttendanceExcel(
   ws.mergeCells(`A${legendRow}:${lastCol}${legendRow}`);
   const lCell = ws.getCell(`A${legendRow}`);
   lCell.value =
-    "Leyenda:  'Asistió + hh:mm' = Ingreso y Salida completos  |  'Asistió (Sin salida)' = Solo marcó Ingreso (no suma horas hasta completar salida)  |  'Inasistente' = Sin marcación en turno ya iniciado/pasado  |  'Pendiente' = Turno programado por iniciar o fechas futuras.";
+    "Leyenda:  'Asistió + hh:mm' = Ingreso y Salida completos  |  '(+hh:mm rec.) / (solo recup.)' = Horas de recuperación incluidas en el total  |  'Asistió (Sin salida)' = Solo Ingreso  |  'Inasistente' = Sin marcación  |  'Pendiente' = Turno futuro.";
   lCell.font = { name: 'Calibri', size: 8.5, italic: true, color: { argb: 'FF475569' } };
   lCell.alignment = { horizontal: 'left', vertical: 'middle' };
   ws.getRow(legendRow).height = 20;
@@ -718,7 +753,7 @@ export function exportScheduleAttendancePDF(
   doc.setFontSize(6.8);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    "Leyenda: 'Asistió + hh:mm' = Ingreso y Salida completos | 'Asistió (Sin salida)' = Solo Ingreso (sin horas) | 'Inasistente' = Sin marcación en turno pasado/iniciado | 'Pendiente' = Turno futuro o por iniciar.",
+    "Leyenda: 'Asistió + hh:mm' = Ingreso y Salida completos | '(+hh:mm rec.) / (solo recup.)' = Horas recuperadas incluidas | 'Asistió (Sin salida)' = Solo Ingreso | 'Inasistente' = Sin marca | 'Pendiente' = Futuro.",
     7,
     Math.min(finalY + 5, 203)
   );
