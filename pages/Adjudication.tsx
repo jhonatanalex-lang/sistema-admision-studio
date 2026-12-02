@@ -1947,7 +1947,6 @@ export default function Adjudication() {
             NOTA: String(student.nota),
             OMERITO: String(newMerit),
             FECHAINGRESO: fechaIngresoValida,
-            OBSERVACION: "INGRESANTE ADJUDICACIÓN",
             telefono: tel || null,
             email: email || null,
             direccion: dir || null,
