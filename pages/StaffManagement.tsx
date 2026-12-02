@@ -10,6 +10,7 @@ import { useReactToPrint } from 'react-to-print';
 import { ScheduleBuilderModal } from '../components/ScheduleBuilderModal';
 import { RubroAttendanceModal } from '../components/RubroAttendanceModal';
 import { generateStaffNotificationHtml } from '../lib/staffEmailTemplate';
+import { fetchShiftAlertsConfig, makeRubroAlertKey, setRubroShiftAlertEnabled } from '../lib/shiftAlertsService';
 
 interface StaffManagementProps {
   user: User;
@@ -112,6 +113,10 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const [rubroAttendanceCargo, setRubroAttendanceCargo] = useState('');
   const [rubroAttendanceProcesoName, setRubroAttendanceProcesoName] = useState('');
   const [rubroAttendanceSorteos, setRubroAttendanceSorteos] = useState<PersonalSorteo[]>([]);
+
+  // Shift Cron Alert Toggle State (ON/OFF per proceso+cargo)
+  const [enabledAlertRubros, setEnabledAlertRubros] = useState<Record<string, boolean>>({});
+  const [togglingAlertKey, setTogglingAlertKey] = useState<string | null>(null);
 
   // -> New states for Edit Necesidades and Sorteo Manual/Filters
   const [isEditingNecesidades, setIsEditingNecesidades] = useState(false);
@@ -294,10 +299,46 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
     }
   }, [activeTab, dirPage, dirSearchTrigger]);
 
+  const loadShiftAlertsConfig = async () => {
+    const cfg = await fetchShiftAlertsConfig();
+    const map: Record<string, boolean> = {};
+    Object.entries(cfg.enabled_rubros || {}).forEach(([k, v]) => {
+      if (v && v.enabled) map[k] = true;
+    });
+    setEnabledAlertRubros(map);
+  };
+
+  const handleToggleShiftAlert = async (cargoName: string) => {
+    if (!selectedSorteoProceso) return;
+    const key = makeRubroAlertKey(selectedSorteoProceso, cargoName);
+    const nextEnabled = !enabledAlertRubros[key];
+    const procesoNombre = procesos.find(p => p.id === selectedSorteoProceso)?.nombre || '';
+    setTogglingAlertKey(key);
+    try {
+      const updated = await setRubroShiftAlertEnabled(selectedSorteoProceso, cargoName, nextEnabled, procesoNombre);
+      const map: Record<string, boolean> = {};
+      Object.entries(updated.enabled_rubros || {}).forEach(([k, v]) => {
+        if (v && v.enabled) map[k] = true;
+      });
+      setEnabledAlertRubros(map);
+      notify(
+        nextEnabled
+          ? `Aviso automático (20 min antes) activado para ${cargoName}.`
+          : `Aviso automático pausado para ${cargoName}.`,
+        nextEnabled ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      notify(`No se pudo actualizar el aviso automático: ${err.message}`, 'error');
+    } finally {
+      setTogglingAlertKey(null);
+    }
+  };
+
   useEffect(() => {
       if (activeTab === 'sorteos' && selectedSorteoProceso) {
           fetchSorteos(selectedSorteoProceso);
           fetchNecesidades(selectedSorteoProceso);
+          loadShiftAlertsConfig();
 
           // 1. Canal Realtime Dual (Broadcast instantáneo + Postgres Changes)
           const liveChannel = supabase.channel('sorteos-live-tracking')
@@ -2191,23 +2232,56 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                                                 {hasExistingSchedule ? 'Ver Horario' : 'Generar Horario'}
                                                             </button>
 
-                                                            {hasExistingSchedule && (
-                                                                <button 
-                                                                    onClick={() => {
-                                                                        const filtered = sorteos.filter(s => s.cargo === stat.cargo && s.estado_confirmacion === 'Confirmado');
-                                                                        setRubroAttendanceSorteos(filtered);
-                                                                        setRubroAttendanceCargo(stat.cargo);
-                                                                        setRubroAttendanceProcesoName(procesos.find(p => p.id === selectedSorteoProceso)?.nombre || 'Proceso Activo');
-                                                                        setRubroAttendanceOpen(true);
-                                                                    }}
-                                                                    className="w-full text-[10px] font-black uppercase tracking-wider py-1.5 rounded-lg active:scale-95 transition-all flex items-center justify-center gap-1 bg-rose-600 text-white hover:bg-rose-700 shadow-sm"
-                                                                >
-                                                                    <span className="material-symbols-outlined text-[14px]">
-                                                                        fingerprint
-                                                                    </span> 
-                                                                    Control de Asistencia
-                                                                </button>
-                                                            )}
+                                                            {hasExistingSchedule && (() => {
+                                                                const alertKey = makeRubroAlertKey(selectedSorteoProceso, stat.cargo);
+                                                                const isAlertActive = !!enabledAlertRubros[alertKey];
+                                                                return (
+                                                                    <>
+                                                                        <button 
+                                                                            onClick={() => {
+                                                                                const filtered = sorteos.filter(s => s.cargo === stat.cargo && s.estado_confirmacion === 'Confirmado');
+                                                                                setRubroAttendanceSorteos(filtered);
+                                                                                setRubroAttendanceCargo(stat.cargo);
+                                                                                setRubroAttendanceProcesoName(procesos.find(p => p.id === selectedSorteoProceso)?.nombre || 'Proceso Activo');
+                                                                                setRubroAttendanceOpen(true);
+                                                                            }}
+                                                                            className="w-full text-[10px] font-black uppercase tracking-wider py-1.5 rounded-lg active:scale-95 transition-all flex items-center justify-center gap-1 bg-rose-600 text-white hover:bg-rose-700 shadow-sm"
+                                                                        >
+                                                                            <span className="material-symbols-outlined text-[14px]">
+                                                                                fingerprint
+                                                                            </span> 
+                                                                            Control de Asistencia
+                                                                        </button>
+                                                                        <div
+                                                                            className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-50/80 border border-slate-200/70"
+                                                                            title="Enviar aviso automático por correo 20 min antes a quienes les toque laborar hoy"
+                                                                        >
+                                                                            <span className="text-[10px] font-bold text-slate-600 flex items-center gap-1">
+                                                                                <span className={`material-symbols-outlined text-[13px] ${isAlertActive ? 'text-emerald-600' : 'text-slate-400'}`}>
+                                                                                    notifications_active
+                                                                                </span>
+                                                                                Aviso 20m
+                                                                            </span>
+                                                                            <button
+                                                                                type="button"
+                                                                                role="switch"
+                                                                                aria-checked={isAlertActive}
+                                                                                disabled={togglingAlertKey === alertKey}
+                                                                                onClick={() => handleToggleShiftAlert(stat.cargo)}
+                                                                                className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                                                                                    isAlertActive ? 'bg-emerald-500' : 'bg-slate-300'
+                                                                                }`}
+                                                                            >
+                                                                                <span
+                                                                                    className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow transition duration-200 ease-in-out ${
+                                                                                        isAlertActive ? 'translate-x-3' : 'translate-x-0'
+                                                                                    }`}
+                                                                                />
+                                                                            </button>
+                                                                        </div>
+                                                                    </>
+                                                                );
+                                                            })()}
     </div>
                                                     );
                                                 })()}

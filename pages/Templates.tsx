@@ -49,7 +49,10 @@ export const Templates: React.FC = () => {
       }
 
       if (data) {
-        const mappedData: Template[] = data.map(mapDbToTemplate);
+        const visibleRows = data.filter(
+          (row: any) => row.category !== 'system_config' && row.category !== 'campus_map'
+        );
+        const mappedData: Template[] = visibleRows.map(mapDbToTemplate);
         setTemplates(mappedData);
       }
     } catch (error: any) {

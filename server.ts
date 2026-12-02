@@ -10,6 +10,8 @@ import { GoogleGenAI } from "@google/genai";
 import fs from "fs";
 import path from "path";
 import authRoutes from "./server/authRoutes";
+import cron from "node-cron";
+import { runShiftAlertsCheck } from "./lib/shiftAlertsRunner";
 
 async function startServer() {
   const app = express();
@@ -315,6 +317,42 @@ async function startServer() {
   app.post("/api/cron/send-reminders", cronHandler);
   app.get("/.netlify/functions/cron-reminders", cronHandler);
   app.post("/.netlify/functions/cron-reminders", cronHandler);
+
+  // --- 1.B CRON JOB ENDPOINT: SHIFT REMINDERS (20 MIN ANTES DE TURNO) ---
+  const executeShiftAlertsRunner = async (dryRun = false) => {
+    const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
+    const gmailUser = process.env.GMAIL_USER || "admision@unsaac.edu.pe";
+    const gmailPass = process.env.GMAIL_APP_PASSWORD || "oaki mixo wlwa pecc";
+    const sb = createClient(supabaseUrl, supabaseKey);
+    const transporter = nodemailer.createTransport({
+      service: "gmail",
+      auth: { user: gmailUser, pass: gmailPass },
+    });
+    return runShiftAlertsCheck({ supabase: sb, transporter, gmailUser, dryRun });
+  };
+
+  const shiftCronHandler = async (req: any, res: any) => {
+    try {
+      const authHeader = req.headers.authorization || req.headers['autorización'] || req.headers['autorizacion'];
+      const cronSecret = process.env.CRON_SECRET || "UnsaacAdminCron2026_SuperSecreto!";
+      const token = (typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').replace(/^Portador\s+/i, '') : '') || req.query.token || req.query.key;
+      if (!token || token !== cronSecret) {
+        return res.status(401).json({ error: "No autorizado. Token de CRON inválido." });
+      }
+      const dryRun = req.query.dryRun === 'true';
+      const result = await executeShiftAlertsRunner(dryRun);
+      res.json(result);
+    } catch (error: any) {
+      console.error("Shift Cron Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  };
+
+  app.get("/api/cron/shift-alerts", shiftCronHandler);
+  app.post("/api/cron/shift-alerts", shiftCronHandler);
+  app.get("/.netlify/functions/cron-shift-alerts", shiftCronHandler);
+  app.post("/.netlify/functions/cron-shift-alerts", shiftCronHandler);
 
   // --- 2. REST API: GET PARTICIPANTES ---
   app.get("/api/v1/participantes/:dni", async (req, res) => {
@@ -1655,6 +1693,18 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    if (process.env.ENABLE_LOCAL_SHIFT_CRON !== 'false') {
+      cron.schedule('2-59/5 * * * *', async () => {
+        try {
+          const result = await executeShiftAlertsRunner(false);
+          if (result.activeRubros > 0 || result.emailsSent > 0) {
+            console.log(`[Local Cron Shift Alerts] ${result.nowLima} | Rubros activos: ${result.activeRubros} | Enviados: ${result.emailsSent}`);
+          }
+        } catch (err: any) {
+          console.warn('[Local Cron Shift Alerts] Error:', err?.message || err);
+        }
+      });
+    }
   });
 }
 

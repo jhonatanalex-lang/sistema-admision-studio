@@ -11,6 +11,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/cron/shift-alerts"
+  to = "/.netlify/functions/cron-shift-alerts"
+  status = 200
+
+[[redirects]]
   from = "/api/cron/*"
   to = "/.netlify/functions/cron-reminders"
   status = 200

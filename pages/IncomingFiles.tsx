@@ -1699,7 +1699,9 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
               // Cargar plantillas y auto-seleccionar
               try {
                 const { data } = await supabase.from('templates').select('*').order('created_at', { ascending: false });
-                const loadedTemplates = data || [];
+                const loadedTemplates = (data || []).filter(
+                  (t: any) => t.category !== 'system_config' && t.category !== 'campus_map'
+                );
                 setTemplates(loadedTemplates);
                 
                 // Auto-selección inteligente por coincidencia o similitud
