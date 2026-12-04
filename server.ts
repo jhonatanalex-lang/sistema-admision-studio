@@ -687,6 +687,18 @@ async function startServer() {
   app.post("/api/send-email", emailHandler);
   app.post("/.netlify/functions/send-email", emailHandler);
 
+  // --- DNI RENIEC (APIsPERU) LOOKUP PROXY ---
+  app.get("/api/dni/:numero", async (req, res) => {
+    try {
+      const { queryDniFromApisPeru } = await import("./lib/dniLookup");
+      const result = await queryDniFromApisPeru(req.params.numero);
+      res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error("[DNI Lookup Error]", err);
+      res.status(500).json({ success: false, error: err?.message || "Error al consultar DNI." });
+    }
+  });
+
   // --- 4. SECURE USER CREATION ENDPOINT ---
   app.post("/api/create-user", async (req, res) => {
     try {

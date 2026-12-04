@@ -129,7 +129,53 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const [dirSearchResults, setDirSearchResults] = useState<PersonalDirectorio[]>([]);
   const [showDirSearch, setShowDirSearch] = useState(false);
 
-  const [sorteoFilters, setSorteoFilters] = useState({ search: '', cargo: '', condicion: '', estado: '', huella: '' });
+  // Modal de Consulta de DNI Nuevo (Directorio local -> Historial -> RENIEC / APIsPERU)
+  const [showDniLookupModal, setShowDniLookupModal] = useState(false);
+  const [dniLookupTarget, setDniLookupTarget] = useState<'sorteo' | 'directorio'>('sorteo');
+  const [dniLookupInput, setDniLookupInput] = useState('');
+  const [dniLookupLoading, setDniLookupLoading] = useState(false);
+  const [dniLookupError, setDniLookupError] = useState('');
+  const [dniLookupSaveToDir, setDniLookupSaveToDir] = useState(true);
+  const [dniLookupCondicion, setDniLookupCondicion] = useState('EXTERNO');
+  const [dniLookupArea, setDniLookupArea] = useState('');
+  const [dniLookupResult, setDniLookupResult] = useState<{
+    dni: string;
+    nombre: string;
+    source: 'directorio' | 'historial' | 'apisperu';
+    email?: string;
+    telefono?: string;
+    area?: string;
+    condicion?: string;
+  } | null>(null);
+
+  const [sorteoFilters, setSorteoFilters] = useState<{
+    search: string;
+    cargos: string[];
+    condicion: string;
+    estado: string;
+    huella: string;
+  }>({ search: '', cargos: [], condicion: '', estado: '', huella: '' });
+  const [showCargoFilterDropdown, setShowCargoFilterDropdown] = useState(false);
+  const [cargoFilterSearch, setCargoFilterSearch] = useState('');
+  const cargoDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showCargoFilterDropdown) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (cargoDropdownRef.current && !cargoDropdownRef.current.contains(e.target as Node)) {
+        setShowCargoFilterDropdown(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCargoFilterDropdown(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showCargoFilterDropdown]);
 
   // WhatsApp Notification State
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
@@ -157,7 +203,13 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const [showRejectModal, setShowRejectModal] = useState<{ isOpen: boolean; sorteoId: string | null }>({ isOpen: false, sorteoId: null });
   const [rejectReason, setRejectReason] = useState('');
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [showConfirmProgress, setShowConfirmProgress] = useState(true);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+
+  useEffect(() => {
+    setShowConfirmProgress(true);
+    setSorteoFilters(prev => ({ ...prev, cargos: [] }));
+  }, [selectedSorteoProceso]);
 
   // Print Ref
   const printSorteosRef = useRef<HTMLDivElement>(null);
@@ -1119,12 +1171,197 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
                   }
                   setDirSearchResults(data);
                   setShowDirSearch(true);
+              } else {
+                  setDirSearchResults([]);
+                  setShowDirSearch(false);
               }
           } catch (err) {
               console.error('Error autocompletando DNI:', err);
           }
       } else {
+          setDirSearchResults([]);
           setShowDirSearch(false);
+      }
+  };
+
+  const openDniLookupModal = (target: 'sorteo' | 'directorio' = 'sorteo', prefillDni = '') => {
+      const digitsOnly = String(prefillDni || '').replace(/\D/g, '').slice(0, 8);
+      setDniLookupTarget(target);
+      setDniLookupInput(digitsOnly);
+      setDniLookupError('');
+      setDniLookupResult(null);
+      setDniLookupSaveToDir(target === 'sorteo');
+      setDniLookupCondicion('EXTERNO');
+      setDniLookupArea('');
+      setShowDniLookupModal(true);
+  };
+
+  const fetchDniViaServerProxy = async (cleanDni: string) => {
+      const candidates = window.location.protocol === 'file:'
+          ? [`http://127.0.0.1:5000/api/dni/${cleanDni}`, `http://localhost:5000/api/dni/${cleanDni}`]
+          : [`/api/dni/${cleanDni}`, `http://127.0.0.1:5000/api/dni/${cleanDni}`];
+
+      let lastErr = 'No se pudo consultar el servicio de DNI.';
+      for (const url of candidates) {
+          try {
+              const res = await fetch(url);
+              const contentType = res.headers.get('content-type') || '';
+              if (!contentType.includes('application/json')) continue;
+              const json = await res.json();
+              if (res.ok && json?.success) return json;
+              lastErr = json?.error || `HTTP ${res.status}`;
+              if (res.status === 400 || res.status === 404) throw new Error(lastErr);
+          } catch (err: any) {
+              lastErr = err?.message || lastErr;
+              if (/El DNI debe|No se encontraron datos|No se encontró información/i.test(lastErr)) {
+                  throw err;
+              }
+          }
+      }
+      throw new Error(lastErr);
+  };
+
+  const handleSearchDniLookup = async () => {
+      const cleanDni = dniLookupInput.replace(/\D/g, '').trim();
+      if (!/^\d{8}$/.test(cleanDni)) {
+          setDniLookupError('Ingresa un DNI válido de exactamente 8 dígitos numéricos.');
+          setDniLookupResult(null);
+          return;
+      }
+
+      setDniLookupLoading(true);
+      setDniLookupError('');
+      setDniLookupResult(null);
+
+      try {
+          // 1. Verificar primero en personal_directorio (0 consumo de cuota)
+          const { data: dirHit } = await supabase
+              .from('personal_directorio')
+              .select('dni, nombre, condicion, departamento_cargo, correo, telefono')
+              .eq('dni', cleanDni)
+              .maybeSingle();
+
+          if (dirHit) {
+              let email = dirHit.correo || '';
+              let telefono = dirHit.telefono || '';
+              if (!email || !telefono) {
+                  const { data: extra } = await supabase
+                      .from('personal_sorteos')
+                      .select('email_personal, telefono')
+                      .eq('dni', cleanDni)
+                      .order('created_at', { ascending: false })
+                      .limit(1)
+                      .maybeSingle();
+                  if (!email && extra?.email_personal) email = extra.email_personal;
+                  if (!telefono && extra?.telefono) telefono = extra.telefono;
+              }
+              setDniLookupResult({
+                  dni: cleanDni,
+                  nombre: String(dirHit.nombre || '').toUpperCase(),
+                  source: 'directorio',
+                  email,
+                  telefono,
+                  area: dirHit.departamento_cargo || '',
+                  condicion: dirHit.condicion || ''
+              });
+              return;
+          }
+
+          // 2. Verificar en historial de sorteos previos (0 consumo de cuota)
+          const { data: histHit } = await supabase
+              .from('personal_sorteos')
+              .select('dni, nombres, email_personal, telefono')
+              .eq('dni', cleanDni)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+          if (histHit && histHit.nombres) {
+              setDniLookupResult({
+                  dni: cleanDni,
+                  nombre: String(histHit.nombres).toUpperCase(),
+                  source: 'historial',
+                  email: histHit.email_personal || '',
+                  telefono: histHit.telefono || ''
+              });
+              return;
+          }
+
+          // 3. Consultar RENIEC vía proxy APIsPERU en servidor
+          const apiData = await fetchDniViaServerProxy(cleanDni);
+          setDniLookupResult({
+              dni: cleanDni,
+              nombre: String(apiData.nombreCompleto || '').toUpperCase(),
+              source: 'apisperu'
+          });
+      } catch (err: any) {
+          setDniLookupError(err?.message || 'No se pudo obtener datos para ese DNI.');
+      } finally {
+          setDniLookupLoading(false);
+      }
+  };
+
+  const handleConfirmDniLookup = async () => {
+      if (!dniLookupResult) return;
+      const finalNombre = dniLookupResult.nombre.trim().toUpperCase();
+      if (!finalNombre) {
+          setDniLookupError('El campo de apellidos y nombres no puede quedar vacío.');
+          return;
+      }
+
+      setDniLookupLoading(true);
+      try {
+          if (dniLookupTarget === 'sorteo' && dniLookupResult.source !== 'directorio' && dniLookupSaveToDir) {
+              const { data: already } = await supabase
+                  .from('personal_directorio')
+                  .select('id')
+                  .eq('dni', dniLookupResult.dni)
+                  .maybeSingle();
+
+              if (!already) {
+                  const cond = dniLookupCondicion.trim().toUpperCase() || 'EXTERNO';
+                  const { error: insErr } = await supabase.from('personal_directorio').insert([{
+                      dni: dniLookupResult.dni,
+                      nombre: finalNombre,
+                      condicion: cond,
+                      categoria_regimen: cond,
+                      departamento_cargo: dniLookupArea.trim().toUpperCase() || 'PERSONAL EXTERNO',
+                      facultad_dependencia: '',
+                      escuela_profesional: '',
+                      correo: dniLookupResult.email || null,
+                      telefono: dniLookupResult.telefono || null
+                  }]);
+                  if (insErr) throw insErr;
+                  fetchDirectorio();
+              }
+          }
+
+          if (dniLookupTarget === 'sorteo') {
+              setNewSorteo(prev => ({
+                  ...prev,
+                  dni: dniLookupResult.dni,
+                  nombres: finalNombre,
+                  email_personal: dniLookupResult.email || prev.email_personal,
+                  telefono: dniLookupResult.telefono || prev.telefono
+              }));
+              setDirSearchResults([]);
+              setShowDirSearch(false);
+              notify('DNI y nombre aplicados al formulario. Selecciona el cargo y guarda.', 'success');
+          } else {
+              setNewDirPerson(prev => ({
+                  ...prev,
+                  dni: dniLookupResult.dni,
+                  nombre: finalNombre,
+                  condicion: prev.condicion || dniLookupCondicion
+              }));
+              notify('Datos rellenados desde consulta DNI.', 'success');
+          }
+
+          setShowDniLookupModal(false);
+      } catch (err: any) {
+          setDniLookupError(err?.message || 'Error al registrar en directorio.');
+      } finally {
+          setDniLookupLoading(false);
       }
   };
 
@@ -1159,7 +1396,7 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
         let result = sorteos.filter(s => {
             const searchVal = sorteoFilters.search.toLowerCase();
             const matchSearch = searchVal === '' || s.dni.includes(searchVal) || s.nombres.toLowerCase().includes(searchVal);
-            const matchCargo = sorteoFilters.cargo === '' || s.cargo === sorteoFilters.cargo;
+            const matchCargo = sorteoFilters.cargos.length === 0 || sorteoFilters.cargos.includes(s.cargo);
             const matchCondicion = sorteoFilters.condicion === '' || s.condicion_sorteo === sorteoFilters.condicion;
             
             let matchEstado = true;
@@ -1570,7 +1807,22 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
   };
 
   // Extraer valores únicos para dropdowns
-  const uniqueCargosSorteos = useMemo(() => Array.from(new Set(sorteos.map(s => s.cargo))).filter(Boolean), [sorteos]);
+  const uniqueCargosSorteos = useMemo(() => Array.from(new Set(sorteos.map(s => s.cargo))).filter(Boolean).sort((a, b) => a.localeCompare(b)), [sorteos]);
+  const cargoCountsSorteos = useMemo(() => {
+    const counts: Record<string, number> = {};
+    sorteos.forEach(s => {
+      if (s.cargo) counts[s.cargo] = (counts[s.cargo] || 0) + 1;
+    });
+    return counts;
+  }, [sorteos]);
+  const toggleCargoFilter = (cargoName: string) => {
+    setSorteoFilters(prev => ({
+      ...prev,
+      cargos: prev.cargos.includes(cargoName)
+        ? prev.cargos.filter(c => c !== cargoName)
+        : [...prev.cargos, cargoName]
+    }));
+  };
   const uniqueCondicionesSorteos = useMemo(() => Array.from(new Set(sorteos.map(s => s.condicion_sorteo))).filter(Boolean), [sorteos]);
   const uniqueEstadosSorteos = ['Pendiente', 'Confirmado', 'Rechazado', 'Expirado'];
 
@@ -2181,12 +2433,46 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                      {/* LEFT COLUMN (Table & Tools) */}
                      <div className={`flex flex-col gap-4 flex-1 ${isFullScreen ? 'overflow-hidden' : 'overflow-visible'}`}>
                          {/* Dashboard (Top when not fullscreen) */}
-                         {!isFullScreen && sorteoDashboardStats.length > 0 && (
-                             <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm shrink-0">
-                                 <h4 className="font-bold text-slate-900 text-sm mb-3 flex items-center gap-2">
-                                    <span className="material-symbols-outlined text-primary">monitoring</span>
-                                    Progreso de Confirmaciones
-                                 </h4>
+                         {!isFullScreen && sorteoDashboardStats.length > 0 && (() => {
+                             const totalConfirmados = sorteoDashboardStats.reduce((acc, s) => acc + s.confirmados, 0);
+                             const totalRequeridos = sorteoDashboardStats.reduce((acc, s) => acc + s.requerida, 0);
+                             const totalPendientes = sorteoDashboardStats.reduce((acc, s) => acc + s.pendientes, 0);
+                             return (
+                             <div className={`bg-white rounded-xl border border-slate-200 shadow-sm shrink-0 transition-all ${showConfirmProgress ? 'p-5' : 'px-5 py-3'}`}>
+                                 <div className={`flex flex-wrap items-center justify-between gap-2 ${showConfirmProgress ? 'mb-3' : ''}`}>
+                                     <button
+                                         type="button"
+                                         onClick={() => setShowConfirmProgress(v => !v)}
+                                         className="flex flex-wrap items-center gap-2 text-left group cursor-pointer"
+                                         title={showConfirmProgress ? 'Minimizar panel de progreso' : 'Mostrar panel de progreso'}
+                                     >
+                                         <span className="material-symbols-outlined text-primary">monitoring</span>
+                                         <h4 className="font-bold text-slate-900 text-sm group-hover:text-primary transition-colors">
+                                             Progreso de Confirmaciones
+                                         </h4>
+                                         <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                                             {totalConfirmados} / {totalRequeridos} confirmados
+                                         </span>
+                                         {totalPendientes > 0 && (
+                                             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                                 {totalPendientes} pendientes
+                                             </span>
+                                         )}
+                                     </button>
+
+                                     <button
+                                         type="button"
+                                         onClick={() => setShowConfirmProgress(v => !v)}
+                                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors"
+                                     >
+                                         <span className="material-symbols-outlined text-[16px]">
+                                             {showConfirmProgress ? 'unfold_less' : 'unfold_more'}
+                                         </span>
+                                         {showConfirmProgress ? 'Minimizar' : 'Mostrar cuadro'}
+                                     </button>
+                                 </div>
+
+                                 {showConfirmProgress && (
                                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                                      {sorteoDashboardStats.map(stat => {
                                          const pct = stat.requerida > 0 ? Math.round((stat.confirmados / stat.requerida) * 100) : 0;
@@ -2292,12 +2578,25 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                          )
                                      })}
     </div>
+                                 )}
     </div>
-                         )}
+                             );
+                         })()}
 
                          {showAddSorteo && (
                              <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-4 overflow-visible relative border-t-4 border-t-slate-800 shrink-0">
-                             <h4 className="font-bold text-slate-900 text-sm">Añadir Persona al Sorteo</h4>
+                             <div className="flex flex-wrap items-center justify-between gap-2">
+                                 <h4 className="font-bold text-slate-900 text-sm">Añadir Persona al Sorteo</h4>
+                                 <button
+                                     type="button"
+                                     onClick={() => openDniLookupModal('sorteo', newSorteo.dni)}
+                                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors"
+                                     title="Buscar datos oficiales por número de DNI (RENIEC / APIsPERU) si no figura en el directorio"
+                                 >
+                                     <span className="material-symbols-outlined text-[16px]">person_search</span>
+                                     Nuevo DNI (RENIEC)
+                                 </button>
+                             </div>
                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                                  <div className="relative">
                                      <input 
@@ -2307,6 +2606,16 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                          onChange={e => handleDniInputChange(e.target.value)} 
                                          className="w-full border border-slate-200 rounded-lg p-2.5 text-xs focus:ring-1 focus:ring-primary outline-none font-mono font-bold" 
                                      />
+                                     {/^\d{8}$/.test(newSorteo.dni.trim()) && !showDirSearch && !newSorteo.nombres.trim() && (
+                                         <button
+                                             type="button"
+                                             onClick={() => openDniLookupModal('sorteo', newSorteo.dni)}
+                                             className="mt-1 text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1"
+                                         >
+                                             <span className="material-symbols-outlined text-[14px]">search</span>
+                                             ¿No figura en Directorio? Buscar {newSorteo.dni.trim()} en RENIEC
+                                         </button>
+                                     )}
                                  </div>
                                  
                                  <div className="relative">
@@ -2362,31 +2671,164 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                      )}
 
                      {/* Table Container */}
-                     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                        <div className="p-3 border-b border-slate-100 bg-slate-50 flex flex-wrap gap-3 items-center relative z-0">
-                            <h4 className="text-xs font-black text-slate-500 uppercase tracking-widest mr-2">Filtros:</h4>
-                            <div className="flex bg-white border border-slate-200 rounded-lg overflow-hidden focus-within:ring-1 focus-within:ring-primary">
-                                <span className="material-symbols-outlined text-slate-400 p-2 text-[18px]">search</span>
-                                <input type="text" placeholder="Buscar DNI o Nombre..." value={sorteoFilters.search} onChange={e => setSorteoFilters({...sorteoFilters, search: e.target.value})} className="p-2 text-xs outline-none w-48 text-slate-700 font-medium" />
-    </div>
-                            <select value={sorteoFilters.cargo} onChange={e => setSorteoFilters({...sorteoFilters, cargo: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
-                                <option value="">Todos los Cargos</option>
-                                {uniqueCargosSorteos.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                            <select value={sorteoFilters.condicion} onChange={e => setSorteoFilters({...sorteoFilters, condicion: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
-                                <option value="">Toda Condición</option>
-                                {uniqueCondicionesSorteos.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                            <select value={sorteoFilters.estado} onChange={e => setSorteoFilters({...sorteoFilters, estado: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
-                                <option value="">Todos los Estados</option>
-                                {uniqueEstadosSorteos.map(e => <option key={e} value={e}>{e}</option>)}
-                            </select>
-                            <select value={sorteoFilters.huella} onChange={e => setSorteoFilters({...sorteoFilters, huella: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white font-medium text-slate-700">
-                                <option value="">Todas las Huellas ({huellaStats.total})</option>
-                                <option value="con_huella">🟢 Con Huella ({huellaStats.conHuella})</option>
-                                <option value="sin_huella">🔴 Sin Huella ({huellaStats.sinHuella})</option>
-                            </select>
-    </div>
+                     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-visible flex flex-col">
+                        <div className="p-3 border-b border-slate-100 bg-slate-50 rounded-t-xl flex flex-col gap-2 relative z-30">
+                            <div className="flex flex-wrap gap-3 items-center">
+                                <h4 className="text-xs font-black text-slate-500 uppercase tracking-widest mr-2">Filtros:</h4>
+                                <div className="flex bg-white border border-slate-200 rounded-lg overflow-hidden focus-within:ring-1 focus-within:ring-primary">
+                                    <span className="material-symbols-outlined text-slate-400 p-2 text-[18px]">search</span>
+                                    <input type="text" placeholder="Buscar DNI o Nombre..." value={sorteoFilters.search} onChange={e => setSorteoFilters({...sorteoFilters, search: e.target.value})} className="p-2 text-xs outline-none w-48 text-slate-700 font-medium" />
+                                </div>
+
+                                {/* Selector múltiple de Cargos */}
+                                <div className="relative" ref={cargoDropdownRef}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowCargoFilterDropdown(v => !v)}
+                                        className={`p-2 px-3 text-xs border rounded-lg outline-none cursor-pointer flex items-center gap-2 transition-colors ${
+                                            sorteoFilters.cargos.length > 0
+                                                ? 'bg-indigo-50 border-indigo-300 text-indigo-800 font-bold'
+                                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        <span className="max-w-[230px] truncate">
+                                            {sorteoFilters.cargos.length === 0
+                                                ? 'Todos los Cargos'
+                                                : sorteoFilters.cargos.length === 1
+                                                    ? sorteoFilters.cargos[0]
+                                                    : `${sorteoFilters.cargos.length} cargos seleccionados`}
+                                        </span>
+                                        {sorteoFilters.cargos.length > 0 && (
+                                            <span className="px-1.5 py-0.5 text-[10px] font-black rounded-full bg-indigo-600 text-white leading-none">
+                                                {sorteoFilters.cargos.length}
+                                            </span>
+                                        )}
+                                        <span className="material-symbols-outlined text-[16px] text-slate-400">
+                                            {showCargoFilterDropdown ? 'expand_less' : 'expand_more'}
+                                        </span>
+                                    </button>
+
+                                    {showCargoFilterDropdown && (
+                                        <div className="absolute left-0 top-full mt-1.5 w-80 bg-white border border-slate-200 rounded-xl shadow-2xl z-50 overflow-hidden flex flex-col">
+                                            <div className="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSorteoFilters(prev => ({ ...prev, cargos: [] }))}
+                                                    className={`text-[11px] font-bold px-2 py-1 rounded-md transition-colors ${
+                                                        sorteoFilters.cargos.length === 0
+                                                            ? 'bg-slate-800 text-white'
+                                                            : 'text-slate-600 hover:bg-slate-200'
+                                                    }`}
+                                                >
+                                                    Todos los Cargos
+                                                </button>
+                                                <div className="flex items-center gap-1">
+                                                    {sorteoFilters.cargos.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setSorteoFilters(prev => ({ ...prev, cargos: [] }))}
+                                                            className="text-[11px] font-bold text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-md"
+                                                        >
+                                                            Limpiar ({sorteoFilters.cargos.length})
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowCargoFilterDropdown(false)}
+                                                        className="text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 px-2 py-1 rounded-md"
+                                                    >
+                                                        Listo
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {uniqueCargosSorteos.length > 5 && (
+                                                <div className="p-2 border-b border-slate-100">
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Filtrar cargo..."
+                                                        value={cargoFilterSearch}
+                                                        onChange={e => setCargoFilterSearch(e.target.value)}
+                                                        className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg outline-none focus:border-indigo-400"
+                                                    />
+                                                </div>
+                                            )}
+
+                                            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                                                {uniqueCargosSorteos
+                                                    .filter(c => !cargoFilterSearch.trim() || c.toLowerCase().includes(cargoFilterSearch.trim().toLowerCase()))
+                                                    .map(c => {
+                                                        const checked = sorteoFilters.cargos.includes(c);
+                                                        return (
+                                                            <label
+                                                                key={c}
+                                                                className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition-colors select-none ${
+                                                                    checked ? 'bg-indigo-50/70 text-indigo-900 font-bold' : 'hover:bg-slate-50 text-slate-700'
+                                                                }`}
+                                                            >
+                                                                <span className="flex items-center gap-2 min-w-0">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={checked}
+                                                                        onChange={() => toggleCargoFilter(c)}
+                                                                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
+                                                                    />
+                                                                    <span className="truncate" title={c}>{c}</span>
+                                                                </span>
+                                                                <span className="text-[10px] font-mono font-bold text-slate-400 shrink-0">
+                                                                    {cargoCountsSorteos[c] || 0}
+                                                                </span>
+                                                            </label>
+                                                        );
+                                                    })}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <select value={sorteoFilters.condicion} onChange={e => setSorteoFilters({...sorteoFilters, condicion: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
+                                    <option value="">Toda Condición</option>
+                                    {uniqueCondicionesSorteos.map(c => <option key={c} value={c}>{c}</option>)}
+                                </select>
+                                <select value={sorteoFilters.estado} onChange={e => setSorteoFilters({...sorteoFilters, estado: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
+                                    <option value="">Todos los Estados</option>
+                                    {uniqueEstadosSorteos.map(e => <option key={e} value={e}>{e}</option>)}
+                                </select>
+                                <select value={sorteoFilters.huella} onChange={e => setSorteoFilters({...sorteoFilters, huella: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white font-medium text-slate-700">
+                                    <option value="">Todas las Huellas ({huellaStats.total})</option>
+                                    <option value="con_huella">🟢 Con Huella ({huellaStats.conHuella})</option>
+                                    <option value="sin_huella">🔴 Sin Huella ({huellaStats.sinHuella})</option>
+                                </select>
+                                <span className="ml-auto text-[11px] font-bold text-slate-500">
+                                    Mostrando {filteredSorteos.length} de {sorteos.length}
+                                </span>
+                            </div>
+
+                            {sorteoFilters.cargos.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    <span className="text-[10px] font-bold text-slate-400 uppercase">Cargos activos:</span>
+                                    {sorteoFilters.cargos.map(c => (
+                                        <button
+                                            key={c}
+                                            type="button"
+                                            onClick={() => toggleCargoFilter(c)}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 hover:bg-indigo-200/70 transition-colors"
+                                            title="Quitar cargo del filtro"
+                                        >
+                                            <span>{c}</span>
+                                            <span className="text-indigo-500 font-black">×</span>
+                                        </button>
+                                    ))}
+                                    <button
+                                        type="button"
+                                        onClick={() => setSorteoFilters(prev => ({ ...prev, cargos: [] }))}
+                                        className="text-[11px] font-bold text-rose-600 hover:underline ml-1"
+                                    >
+                                        Quitar todos
+                                    </button>
+                                </div>
+                            )}
+                        </div>
                         <div className="overflow-x-auto max-h-[600px]">
                             <table className="w-full text-left border-collapse">
                                 <thead className="bg-slate-50 uppercase text-[10px] font-black text-slate-500 tracking-wider sticky top-0">
@@ -2586,7 +3028,19 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                     <div className="grid grid-cols-2 gap-4">
                         <div>
                             <label className="block text-xs font-bold text-slate-500 mb-1">DNI *</label>
-                            <input type="text" value={newDirPerson.dni} onChange={e=>setNewDirPerson({...newDirPerson, dni: e.target.value})} className="w-full border border-slate-200 rounded-lg p-2 outline-none focus:border-primary focus:ring-1 focus:ring-primary font-mono" />
+                            <div className="flex gap-1.5">
+                                <input type="text" value={newDirPerson.dni} onChange={e=>setNewDirPerson({...newDirPerson, dni: e.target.value})} className="w-full border border-slate-200 rounded-lg p-2 outline-none focus:border-primary focus:ring-1 focus:ring-primary font-mono" />
+                                {!editingDirPersonId && (
+                                    <button
+                                        type="button"
+                                        onClick={() => openDniLookupModal('directorio', newDirPerson.dni)}
+                                        className="px-2.5 py-2 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 text-xs font-bold flex items-center shrink-0"
+                                        title="Buscar nombres por DNI (RENIEC / APIsPERU)"
+                                    >
+                                        <span className="material-symbols-outlined text-[16px]">person_search</span>
+                                    </button>
+                                )}
+                            </div>
     </div>
                         <div>
                             <label className="block text-xs font-bold text-slate-500 mb-1">Condición</label>
@@ -3327,6 +3781,183 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
         person={enrollPerson}
         notify={notify}
       />
+
+      {/* Modal de Consulta de DNI Nuevo (Directorio -> Historial -> RENIEC / APIsPERU) */}
+      {showDniLookupModal && (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col border border-slate-200">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[20px]">badge</span>
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Buscar DNI Nuevo</h3>
+                  <p className="text-[11px] text-slate-500">Verifica Directorio local y consulta RENIEC si falta</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDniLookupModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200/60"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-5 flex flex-col gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1.5">Número de DNI (8 dígitos)</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={8}
+                    autoFocus
+                    placeholder="Ej. 41107084"
+                    value={dniLookupInput}
+                    onChange={e => {
+                      setDniLookupInput(e.target.value.replace(/\D/g, '').slice(0, 8));
+                      if (dniLookupError) setDniLookupError('');
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSearchDniLookup();
+                      }
+                    }}
+                    className="flex-1 border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-mono font-bold tracking-wider outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSearchDniLookup}
+                    disabled={dniLookupLoading}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">
+                      {dniLookupLoading ? 'progress_activity' : 'search'}
+                    </span>
+                    {dniLookupLoading ? 'Buscando...' : 'Buscar'}
+                  </button>
+                </div>
+              </div>
+
+              {dniLookupError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">error</span>
+                  <span>{dniLookupError}</span>
+                </div>
+              )}
+
+              {dniLookupResult && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                      DNI: {dniLookupResult.dni}
+                    </span>
+                    {dniLookupResult.source === 'directorio' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        Ya existe en Directorio (0 API)
+                      </span>
+                    )}
+                    {dniLookupResult.source === 'historial' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200">
+                        Historial de Sorteos (0 API)
+                      </span>
+                    )}
+                    {dniLookupResult.source === 'apisperu' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                        RENIEC · APIsPERU
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
+                      Apellidos y Nombres (Formato Oficial)
+                    </label>
+                    <input
+                      type="text"
+                      value={dniLookupResult.nombre}
+                      onChange={e => setDniLookupResult({ ...dniLookupResult, nombre: e.target.value.toUpperCase() })}
+                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold uppercase bg-white text-slate-900 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  {dniLookupResult.area && (
+                    <div className="text-[11px] text-slate-600">
+                      <span className="font-bold">Área/Condición actual:</span> {dniLookupResult.area} ({dniLookupResult.condicion || 'N/A'})
+                    </div>
+                  )}
+
+                  {dniLookupTarget === 'sorteo' && dniLookupResult.source !== 'directorio' && (
+                    <div className="pt-2 border-t border-slate-200 flex flex-col gap-2">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={dniLookupSaveToDir}
+                          onChange={e => setDniLookupSaveToDir(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        Guardar también en la tabla Directorio
+                      </label>
+
+                      {dniLookupSaveToDir && (
+                        <div className="grid grid-cols-2 gap-2 pl-6">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Condición</label>
+                            <select
+                              value={dniLookupCondicion}
+                              onChange={e => setDniLookupCondicion(e.target.value)}
+                              className="w-full border border-slate-200 rounded-lg px-2 py-1.5 text-xs bg-white font-semibold"
+                            >
+                              <option value="EXTERNO">EXTERNO</option>
+                              <option value="CAS">CAS</option>
+                              <option value="ACO">ACO</option>
+                              <option value="ADA">ADA</option>
+                              <option value="DOC">DOC</option>
+                              <option value="DOA">DOA</option>
+                              <option value="PRACTICANTE">PRACTICANTE</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Área (Opcional)</label>
+                            <input
+                              type="text"
+                              placeholder="Ej. APOYO ADMISION"
+                              value={dniLookupArea}
+                              onChange={e => setDniLookupArea(e.target.value)}
+                              className="w-full border border-slate-200 rounded-lg px-2 py-1.5 text-xs bg-white uppercase"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDniLookupModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDniLookup}
+                disabled={!dniLookupResult || dniLookupLoading}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-black disabled:opacity-40 transition-colors flex items-center gap-1.5 shadow-sm"
+              >
+                <span className="material-symbols-outlined text-[16px]">check_circle</span>
+                Aceptar y usar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );
