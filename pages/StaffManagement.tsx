@@ -1565,7 +1565,7 @@ Reciba un cordial saludo.
 
 Por medio del presente, se le comunica que, según el sorteo público realizado para la designación de personal que participará en el **${procNombre}**, usted ha resultado seleccionado/a para desempeñar la función que se detalla en el siguiente cuadro.
 
-Le solicitamos confirmar o declinar su disponibilidad a la brevedad posible dentro del plazo indicado.
+Le solicitamos indicar su disponibilidad mediante la opción **confirmar o declinar virtual** a la brevedad posible dentro del plazo indicado.
 
 Agradecemos de antemano su valiosa colaboración y compromiso con el normal desarrollo del concurso de admisión.`);
     setShowEmailModal(true);

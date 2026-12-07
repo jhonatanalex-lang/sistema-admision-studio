@@ -199,11 +199,11 @@ export function generateStaffNotificationHtml(data: StaffEmailData): string {
                           </a>
                         </td>
 
-                        <!-- BOTÓN NO PODRÉ (ABRE PESTAÑA PARA JUSTIFICAR) -->
+                        <!-- BOTÓN DECLINO MI PARTICIPACIÓN (ABRE PESTAÑA PARA JUSTIFICAR) -->
                         <td class="btn-cell" align="center">
                           <a href="${data.declineUrl}" target="_blank"
-                             style="display: inline-block; background-color: #ffffff; color: #dc2626; font-family: Arial, sans-serif; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 22px; border-radius: 10px; border: 1.5px solid #fca5a5; background-color: #fff1f2; text-align: center; min-width: 140px;">
-                            ✕ No Podré Asistir
+                             style="display: inline-block; color: #dc2626; font-family: Arial, sans-serif; font-size: 14px; font-weight: 500; text-decoration: none; padding: 14px 22px; border-radius: 10px; border: 1.5px solid #fca5a5; background-color: #fff1f2; text-align: center; min-width: 140px;">
+                            ✕ <strong style="font-weight: 900;">DECLINO</strong> mi participación
                           </a>
                         </td>
                       </tr>
@@ -214,7 +214,7 @@ export function generateStaffNotificationHtml(data: StaffEmailData): string {
 
               <!-- NOTA DE IMPEDIMENTO / JUSTIFICACIÓN -->
               <p style="margin: 22px 0 0 0; font-size: 13px; color: #475569; text-align: center; line-height: 1.6;">
-                En caso de presentar algún impedimento justificado que le imposibilite participar, por favor presione <strong>"No Podré Asistir"</strong> para registrar el motivo a la brevedad posible y coordinar oportunamente con el personal suplente.
+                En caso de presentar algún impedimento justificado que le imposibilite participar, por favor presione "<strong>DECLINO</strong> mi participación" para registrar el motivo a la brevedad posible y coordinar oportunamente con el personal suplente.
               </p>
 
             </td>
