@@ -190,7 +190,8 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const [emailSubject, setEmailSubject] = useState('');
   const [emailFechaLimite, setEmailFechaLimite] = useState('');
   const [emailFechaExamen, setEmailFechaExamen] = useState('');
-  const [emailProgress, setEmailProgress] = useState<{ current: number, total: number, message: string } | null>(null);
+  const [emailProgress, setEmailProgress] = useState<{ current: number, sent: number, failed: number, total: number, message: string } | null>(null);
+  const cancelEmailRef = useRef(false);
   const [emailModalTab, setEmailModalTab] = useState<'form' | 'preview'>('form');
 
   // Communication Modal State
@@ -203,13 +204,66 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const [showRejectModal, setShowRejectModal] = useState<{ isOpen: boolean; sorteoId: string | null }>({ isOpen: false, sorteoId: null });
   const [rejectReason, setRejectReason] = useState('');
   const [isFullScreen, setIsFullScreen] = useState(false);
-  const [showConfirmProgress, setShowConfirmProgress] = useState(true);
+  const [showConfirmProgress, setShowConfirmProgress] = useState(false);
+  const [isProgressMinimized, setIsProgressMinimized] = useState(false);
+  const [pinnedCargo, setPinnedCargo] = useState<string>('');
+  const [showNotifyMenu, setShowNotifyMenu] = useState(false);
+  const [showActionsMenu, setShowActionsMenu] = useState(false);
+  const notifyMenuRef = useRef<HTMLDivElement>(null);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   useEffect(() => {
-    setShowConfirmProgress(true);
+    setShowConfirmProgress(false);
+    setIsProgressMinimized(false);
     setSorteoFilters(prev => ({ ...prev, cargos: [] }));
+    if (selectedSorteoProceso) {
+      try {
+        setPinnedCargo(localStorage.getItem(`pinned_cargo_${selectedSorteoProceso}`) || '');
+      } catch {
+        setPinnedCargo('');
+      }
+    } else {
+      setPinnedCargo('');
+    }
   }, [selectedSorteoProceso]);
+
+  const togglePinCargo = (cargoName: string) => {
+    setPinnedCargo(prev => {
+      const next = prev === cargoName ? '' : cargoName;
+      if (selectedSorteoProceso) {
+        try {
+          if (next) localStorage.setItem(`pinned_cargo_${selectedSorteoProceso}`, next);
+          else localStorage.removeItem(`pinned_cargo_${selectedSorteoProceso}`);
+        } catch { /* ignore storage errors */ }
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!showNotifyMenu && !showActionsMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (notifyMenuRef.current && !notifyMenuRef.current.contains(e.target as Node)) {
+        setShowNotifyMenu(false);
+      }
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setShowActionsMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowNotifyMenu(false);
+        setShowActionsMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showNotifyMenu, showActionsMenu]);
 
   // Print Ref
   const printSorteosRef = useRef<HTMLDivElement>(null);
@@ -1451,17 +1505,26 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
           const matchingSorteos = sorteos.filter(s => normalizeCargoName(s.cargo) === normNecCargo);
           const confirmados = matchingSorteos.filter(s => s.estado_confirmacion === 'Confirmado').length;
           
+          const nowMs = Date.now();
           const pendientes = matchingSorteos.filter(s => 
               s.estado_confirmacion === 'Pendiente' && 
               s.notificado && 
-              (!s.fecha_limite_confirmacion || new Date(s.fecha_limite_confirmacion).getTime() >= new Date().getTime())
+              (!s.fecha_limite_confirmacion || new Date(s.fecha_limite_confirmacion).getTime() >= nowMs)
           ).length;
+          const expirados = matchingSorteos.filter(s =>
+              s.estado_confirmacion === 'Pendiente' &&
+              !!s.fecha_limite_confirmacion &&
+              new Date(s.fecha_limite_confirmacion).getTime() < nowMs
+          ).length;
+          const rechazados = matchingSorteos.filter(s => s.estado_confirmacion === 'Rechazado').length;
 
           return {
               cargo: nec.cargo,
               requerida: nec.cantidad_requerida,
               confirmados,
-              pendientes
+              pendientes,
+              expirados,
+              rechazados
           };
       }).sort((a, b) => a.cargo.localeCompare(b.cargo));
   }, [necesidades, sorteos, selectedSorteoProceso]);
@@ -1571,6 +1634,47 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
     setShowEmailModal(true);
   };
 
+  const sleepWithCancel = async (ms: number) => {
+    const step = 250;
+    for (let elapsed = 0; elapsed < ms; elapsed += step) {
+      if (cancelEmailRef.current) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(step, ms - elapsed)));
+    }
+  };
+
+  const sendEmailWithRetry = async (payload: Record<string, any>): Promise<{ ok: boolean; error?: string }> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (cancelEmailRef.current) return { ok: false, error: 'Envío detenido por el usuario' };
+      try {
+        const res = await fetch('/api/send-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) return { ok: true };
+
+        let errMsg = `HTTP ${res.status}`;
+        try {
+          const errData = await res.json();
+          if (errData?.error) errMsg = errData.error;
+        } catch { /* ignore non-JSON body */ }
+
+        if (attempt === 0 && !cancelEmailRef.current) {
+          await sleepWithCancel(3000);
+          continue;
+        }
+        return { ok: false, error: errMsg };
+      } catch (err: any) {
+        if (attempt === 0 && !cancelEmailRef.current) {
+          await sleepWithCancel(3000);
+          continue;
+        }
+        return { ok: false, error: err?.message || 'Error de red' };
+      }
+    }
+    return { ok: false, error: 'No se pudo enviar el correo' };
+  };
+
   const sendEmailNotifications = async () => {
     if (!emailFechaLimite || !emailFechaExamen) {
         notify('Por favor completa la Fecha del Examen y la Fecha Límite', 'warning');
@@ -1581,16 +1685,22 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
     
     setShowEmailModal(false);
     setLoading(true);
+    cancelEmailRef.current = false;
     let successCount = 0;
+    let failedCount = 0;
+    let lastError = '';
     
-    setEmailProgress({ current: 0, total: pendientes.length, message: `Iniciando envío a ${pendientes.length} personas...` });
+    setEmailProgress({ current: 0, sent: 0, failed: 0, total: pendientes.length, message: `Iniciando envío a ${pendientes.length} personas...` });
 
     try {
         for (let i = 0; i < pendientes.length; i++) {
+            if (cancelEmailRef.current) break;
             const persona = pendientes[i];
             
             setEmailProgress({ 
-                current: i + 1, 
+                current: i + 1,
+                sent: successCount,
+                failed: failedCount,
                 total: pendientes.length, 
                 message: `Enviando correo a ${persona.nombres} (${i + 1}/${pendientes.length})...` 
             });
@@ -1632,19 +1742,14 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                 declineUrl
             });
 
-            const res = await fetch('/api/send-email', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    to: persona.email_personal,
-                    subject: emailSubject,
-                    text: body,
-                    html: htmlBody
-                })
+            const result = await sendEmailWithRetry({
+                to: persona.email_personal,
+                subject: emailSubject,
+                text: body,
+                html: htmlBody
             });
 
-            if (res.ok) {
-                // Update the DB
+            if (result.ok) {
                 const { error } = await supabase
                     .from('personal_sorteos')
                     .update({ 
@@ -1655,20 +1760,43 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                 
                 if (!error) {
                     successCount++;
-                    // Update local state incrementally
                     setSorteos(prev => prev.map(s => s.id === persona.id ? { ...s, notificado: true } : s));
+                } else {
+                    failedCount++;
+                    lastError = error.message;
+                }
+            } else {
+                failedCount++;
+                if (result.error) lastError = result.error;
+                console.error(`Error enviando notificación a ${persona.email_personal}:`, result.error);
+            }
+
+            if (i < pendientes.length - 1 && !cancelEmailRef.current) {
+                if ((i + 1) % 50 === 0) {
+                    setEmailProgress({
+                        current: i + 1,
+                        sent: successCount,
+                        failed: failedCount,
+                        total: pendientes.length,
+                        message: `Pausa breve de 5 s tras 50 envíos para evitar límite de correo...`
+                    });
+                    await sleepWithCancel(5000);
+                } else {
+                    await sleepWithCancel(900);
                 }
             }
         }
 
-        if (successCount > 0) {
-            if (successCount === pendientes.length) {
+        if (cancelEmailRef.current) {
+            notify(`Envío detenido: ${successCount} enviados, ${failedCount} fallidos de ${pendientes.length}.`, 'warning');
+        } else if (successCount > 0) {
+            if (failedCount === 0) {
                 notify(`¡Se notificó a las ${successCount} personas exitosamente!`, 'success');
             } else {
-                notify(`Se notificó a ${successCount} de ${pendientes.length} personas.`, 'warning');
+                notify(`Se notificó a ${successCount} de ${pendientes.length} personas (${failedCount} fallaron).`, 'warning');
             }
         } else {
-            notify('Hubo un error al enviar las notificaciones. Verifica tu configuración de correo.', 'error');
+            notify(`Hubo un error al enviar las notificaciones${lastError ? `: ${lastError}` : '. Verifica tu configuración de correo.'}`, 'error');
         }
     } catch (e: any) {
         console.error(e);
@@ -1731,16 +1859,21 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
     const targets = filteredSorteos.filter(s => s.email_personal);
     setShowCommModal(false);
     setLoading(true);
+    cancelEmailRef.current = false;
     let successCount = 0;
+    let failedCount = 0;
     
-    setEmailProgress({ current: 0, total: targets.length, message: `Enviando comunicados a ${targets.length} personas...` });
+    setEmailProgress({ current: 0, sent: 0, failed: 0, total: targets.length, message: `Enviando comunicados a ${targets.length} personas...` });
 
     try {
         for (let i = 0; i < targets.length; i++) {
+            if (cancelEmailRef.current) break;
             const persona = targets[i];
             
             setEmailProgress({ 
-                current: i + 1, 
+                current: i + 1,
+                sent: successCount,
+                failed: failedCount,
                 total: targets.length, 
                 message: `Enviando correo a ${persona.nombres} (${i + 1}/${targets.length})...` 
             });
@@ -1751,24 +1884,40 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                 .replace(/{nombre}/g, persona.nombres)
                 .replace(/{cargo}/g, persona.cargo);
             
-            const res = await fetch('/api/send-email', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    to: persona.email_personal,
-                    subject: commSubject,
-                    html: htmlBody,
-                    attachments: commAttachments.length > 0 ? commAttachments : undefined
-                })
+            const result = await sendEmailWithRetry({
+                to: persona.email_personal,
+                subject: commSubject,
+                html: htmlBody,
+                attachments: commAttachments.length > 0 ? commAttachments : undefined
             });
 
-            if (!res.ok) {
-                console.error(`Error enviando comunicado a ${persona.email_personal}`);
+            if (!result.ok) {
+                failedCount++;
+                console.error(`Error enviando comunicado a ${persona.email_personal}:`, result.error);
             } else {
                 successCount++;
             }
+
+            if (i < targets.length - 1 && !cancelEmailRef.current) {
+                if ((i + 1) % 50 === 0) {
+                    setEmailProgress({
+                        current: i + 1,
+                        sent: successCount,
+                        failed: failedCount,
+                        total: targets.length,
+                        message: `Pausa breve de 5 s tras 50 envíos para evitar límite de correo...`
+                    });
+                    await sleepWithCancel(5000);
+                } else {
+                    await sleepWithCancel(900);
+                }
+            }
         }
-        notify(`Se enviaron ${successCount} de ${targets.length} comunicados correctamente.`);
+        if (cancelEmailRef.current) {
+            notify(`Envío detenido: ${successCount} enviados, ${failedCount} fallidos de ${targets.length}.`, 'warning');
+        } else {
+            notify(`Se enviaron ${successCount} de ${targets.length} comunicados correctamente.`, failedCount > 0 ? 'warning' : 'success');
+        }
         
         // Log in audit
         if (successCount > 0) {
@@ -1828,35 +1977,39 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
 
 
   return (
-    <div className="p-6 max-w-7xl mx-auto flex flex-col gap-6 h-full overflow-y-auto">
-      <div className="flex flex-col gap-2">
-         <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary">badge</span>
-            Gestión de Personal y Procesos
-         </h1>
-         <p className="text-slate-500 text-sm">Directorio, cuadros de necesidades y confirmación de personal para admisiones.</p>
-    </div>
+    <div className={`p-4 w-full flex flex-col gap-3 h-full ${activeTab === 'sorteos' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+         <div className="flex items-center gap-2.5">
+            <span className="material-symbols-outlined text-primary text-2xl">badge</span>
+            <div>
+               <h1 className="text-lg font-black text-slate-900 tracking-tight leading-tight">
+                  Gestión de Personal y Procesos
+               </h1>
+               <p className="text-slate-500 text-xs">Directorio, cuadros de necesidades y confirmación de personal.</p>
+            </div>
+         </div>
 
-      <div className="flex bg-slate-100 p-1.5 justify-start rounded-2xl w-fit">
-        <button 
-          onClick={() => { setActiveTab('directorio'); setSelectedProceso(null); }}
-          className={`px-4 py-2 text-xs font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === 'directorio' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-        >
-          Directorio
-        </button>
-        <button 
-          onClick={() => { setActiveTab('procesos'); }}
-          className={`px-4 py-2 text-xs font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === 'procesos' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-        >
-          Procesos y Necesidades
-        </button>
-        <button 
-          onClick={() => { setActiveTab('sorteos'); setSelectedProceso(null); }}
-          className={`px-4 py-2 text-xs font-black uppercase tracking-widest rounded-xl transition-all ${activeTab === 'sorteos' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-        >
-          Sorteos y Confirmación
-        </button>
-    </div>
+         <div className="flex bg-slate-100 p-1 justify-start rounded-xl w-fit">
+           <button 
+             onClick={() => { setActiveTab('directorio'); setSelectedProceso(null); }}
+             className={`px-3.5 py-1.5 text-xs font-black uppercase tracking-wider rounded-lg transition-all ${activeTab === 'directorio' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+           >
+             Directorio
+           </button>
+           <button 
+             onClick={() => { setActiveTab('procesos'); }}
+             className={`px-3.5 py-1.5 text-xs font-black uppercase tracking-wider rounded-lg transition-all ${activeTab === 'procesos' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+           >
+             Procesos y Necesidades
+           </button>
+           <button 
+             onClick={() => { setActiveTab('sorteos'); setSelectedProceso(null); }}
+             className={`px-3.5 py-1.5 text-xs font-black uppercase tracking-wider rounded-lg transition-all ${activeTab === 'sorteos' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+           >
+             Sorteos y Confirmación
+           </button>
+         </div>
+      </div>
 
       {loading && <div className="text-slate-500 text-xs text-center py-4">Cargando...</div>}
 
@@ -2351,105 +2504,165 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
 
       {/* SORTEOS TAB */}
       {!loading && activeTab === 'sorteos' && (
-          <div className={isFullScreen ? "fixed inset-0 z-[100] bg-slate-50 flex flex-col h-screen overflow-hidden p-4 gap-4" : "flex flex-col gap-4"}>
+          <div className={isFullScreen ? "fixed inset-0 z-[100] bg-slate-50 flex flex-col h-screen overflow-hidden p-4 gap-3" : "flex flex-col gap-3 flex-1 min-h-0"}>
               
               {isFullScreen && (
-                  <div className="bg-white px-4 py-3 rounded-xl border border-slate-200 flex items-center justify-between shadow-sm shrink-0">
-                      <h2 className="font-bold text-lg text-slate-800 flex items-center gap-2">
+                  <div className="bg-white px-4 py-2.5 rounded-xl border border-slate-200 flex items-center justify-between shadow-sm shrink-0">
+                      <h2 className="font-bold text-base text-slate-800 flex items-center gap-2">
                          <span className="material-symbols-outlined text-primary">fullscreen</span>
                          Modo Extendido - Sorteos y Confirmación
                       </h2>
-                      <button onClick={() => setIsFullScreen(false)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700 font-bold transition-colors text-sm flex items-center gap-2">
-                          <span className="material-symbols-outlined text-[18px]">close_fullscreen</span> Salir
+                      <button onClick={() => setIsFullScreen(false)} className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700 font-bold transition-colors text-xs flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-[16px]">close_fullscreen</span> Salir
                       </button>
-    </div>
+                  </div>
               )}
 
-              {/* COMPACT TOOLBAR */}
-              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between shrink-0">
-                  {/* Select Process */}
-                  <div className="flex items-center gap-3 w-full sm:w-auto bg-slate-50 rounded-lg p-1 pr-3 border border-slate-100 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all">
-                      <div className="bg-white p-2 rounded-md shadow-sm text-slate-400 flex items-center justify-center">
-                         <span className="material-symbols-outlined text-[18px]">event_list</span>
-    </div>
-                      <select value={selectedSorteoProceso} onChange={e => setSelectedSorteoProceso(e.target.value)} className="border-none bg-transparent font-black text-slate-800 text-xs sm:text-sm focus:ring-0 outline-none cursor-pointer p-1 w-full sm:max-w-md truncate appearance-none">
-                           <option value="">-- Seleccionar Proceso --</option>
-                           {procesos.map(p => {
-                               const sub = (p as any).modalidad?.nombre || (p as any).simulacro?.nombre || p.asociado_custom || '';
-                               return (
-                                   <option key={p.id} value={p.id}>{p.nombre} {sub ? `(${sub})` : ''}</option>
-                               );
-                           })}
-                      </select>
-    </div>
-
-                  {/* Actions (Only show if process selected) */}
-                  {selectedSorteoProceso && (
-                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                          {/* Live Realtime Indicator */}
-                          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold shadow-xs select-none" title="Monitoreo en tiempo real activo. Las confirmaciones y declinaciones se reflejan automáticamente.">
-                              <span className="relative flex h-2.5 w-2.5">
+              {/* COMPACT 1-ROW TOOLBAR */}
+              <div className="bg-white px-3 py-2.5 rounded-xl border border-slate-200 shadow-sm flex flex-wrap gap-2.5 items-center justify-between shrink-0 relative z-40">
+                  {/* Select Process + Live Dot */}
+                  <div className="flex items-center gap-2.5 flex-1 min-w-[260px] max-w-2xl">
+                      <div className="flex items-center gap-2 flex-1 bg-slate-50 rounded-lg px-2 py-1 border border-slate-200/80 focus-within:border-primary focus-within:ring-1 focus-within:ring-primary transition-all">
+                          <span className="material-symbols-outlined text-[18px] text-slate-400 shrink-0">event_list</span>
+                          <select value={selectedSorteoProceso} onChange={e => setSelectedSorteoProceso(e.target.value)} className="border-none bg-transparent font-black text-slate-800 text-xs sm:text-sm focus:ring-0 outline-none cursor-pointer py-1 w-full truncate">
+                               <option value="">-- Seleccionar Proceso --</option>
+                               {procesos.map(p => {
+                                   const sub = (p as any).modalidad?.nombre || (p as any).simulacro?.nombre || p.asociado_custom || '';
+                                   return (
+                                       <option key={p.id} value={p.id}>{p.nombre} {sub ? `(${sub})` : ''}</option>
+                                   );
+                               })}
+                          </select>
+                      </div>
+                      {selectedSorteoProceso && (
+                          <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold select-none shrink-0" title="Monitoreo en tiempo real activo. Las confirmaciones y declinaciones se reflejan automáticamente.">
+                              <span className="relative flex h-2 w-2">
                                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                               </span>
-                              <span>Tiempo Real</span>
+                              <span>En vivo</span>
                           </div>
+                      )}
+                  </div>
+
+                  {/* Compact Grouped Actions */}
+                  {selectedSorteoProceso && (
+                      <div className="flex items-center gap-2 shrink-0">
+                          <input type="file" accept=".csv" ref={sortFileInput} onChange={handleSorteoUpload} className="hidden" id="sorteo-csv" />
+
+                          {/* Dropdown: Notificar */}
+                          <div className="relative" ref={notifyMenuRef}>
+                              <button
+                                  type="button"
+                                  onClick={() => { setShowNotifyMenu(v => !v); setShowActionsMenu(false); }}
+                                  className="bg-primary hover:bg-primary/90 text-white px-3.5 py-2 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors"
+                              >
+                                  <span className="material-symbols-outlined text-[16px]">forward_to_inbox</span>
+                                  <span>Notificar</span>
+                                  <span className="material-symbols-outlined text-[16px] opacity-80">expand_more</span>
+                              </button>
+                              {showNotifyMenu && (
+                                  <div className="absolute right-0 top-full mt-1.5 w-56 bg-white border border-slate-200 rounded-xl shadow-xl z-50 py-1 overflow-hidden">
+                                      <button
+                                          type="button"
+                                          onClick={() => { setShowNotifyMenu(false); handleOpenEmailModal(); }}
+                                          className="w-full text-left px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors"
+                                      >
+                                          <span className="material-symbols-outlined text-[17px] text-primary">mail</span>
+                                          <div>
+                                              <div>Notificar por Correo</div>
+                                              <div className="text-[10px] font-normal text-slate-400">Pendientes visibles sin notificar</div>
+                                          </div>
+                                      </button>
+                                      <button
+                                          type="button"
+                                          onClick={() => { setShowNotifyMenu(false); handleOpenCommModal(); }}
+                                          className="w-full text-left px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors border-t border-slate-100"
+                                      >
+                                          <span className="material-symbols-outlined text-[17px] text-blue-600">campaign</span>
+                                          <div>
+                                              <div>Comunicado a Visibles</div>
+                                              <div className="text-[10px] font-normal text-slate-400">Aviso general con adjuntos</div>
+                                          </div>
+                                      </button>
+                                  </div>
+                              )}
+                          </div>
+
+                          {/* Dropdown: Acciones (Importar, Añadir, Reportes) */}
+                          <div className="relative" ref={actionsMenuRef}>
+                              <button
+                                  type="button"
+                                  onClick={() => { setShowActionsMenu(v => !v); setShowNotifyMenu(false); }}
+                                  className="bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 px-3.5 py-2 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors"
+                              >
+                                  <span className="material-symbols-outlined text-[16px]">tune</span>
+                                  <span>Acciones</span>
+                                  <span className="material-symbols-outlined text-[16px] text-slate-400">expand_more</span>
+                              </button>
+                              {showActionsMenu && (
+                                  <div className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-xl shadow-xl z-50 py-1 overflow-hidden">
+                                      <button
+                                          type="button"
+                                          onClick={() => { setShowActionsMenu(false); setIsImportSorteosModalOpen(true); }}
+                                          className="w-full text-left px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors"
+                                      >
+                                          <span className="material-symbols-outlined text-[17px] text-slate-500">upload_file</span>
+                                          <span>Importar CSV</span>
+                                      </button>
+                                      <button
+                                          type="button"
+                                          onClick={() => { setShowActionsMenu(false); setShowAddSorteo(v => !v); }}
+                                          className="w-full text-left px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors border-t border-slate-100"
+                                      >
+                                          <span className="material-symbols-outlined text-[17px] text-indigo-600">{showAddSorteo ? 'close' : 'person_add'}</span>
+                                          <span>{showAddSorteo ? 'Cerrar formulario Añadir' : 'Añadir persona'}</span>
+                                      </button>
+                                      <button
+                                          type="button"
+                                          onClick={() => { setShowActionsMenu(false); setIsReportModalOpen(true); }}
+                                          className="w-full text-left px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors border-t border-slate-100"
+                                      >
+                                          <span className="material-symbols-outlined text-[17px] text-emerald-600">print</span>
+                                          <span>Reportes (PDF / Excel)</span>
+                                      </button>
+                                  </div>
+                              )}
+                          </div>
+
                           {!isFullScreen && (
-                              <button onClick={() => setIsFullScreen(true)} className="bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-slate-900 shadow-sm flex items-center gap-1.5 transition-colors">
-                                 <span className="material-symbols-outlined text-[16px]">fullscreen</span> <span className="hidden sm:inline">Modo Extendido</span>
+                              <button
+                                  type="button"
+                                  onClick={() => setIsFullScreen(true)}
+                                  title="Modo Extendido (Pantalla completa)"
+                                  className="bg-slate-800 text-white p-2 rounded-lg hover:bg-slate-900 shadow-sm flex items-center justify-center transition-colors"
+                              >
+                                  <span className="material-symbols-outlined text-[18px]">fullscreen</span>
                               </button>
                           )}
-                          <input type="file" accept=".csv" ref={sortFileInput} onChange={handleSorteoUpload} className="hidden" id="sorteo-csv" />
-                          <button onClick={() => setIsImportSorteosModalOpen(true)} className="bg-white border border-slate-200 text-slate-700 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-slate-50 cursor-pointer shadow-sm flex items-center gap-1.5 transition-colors">
-                             <span className="material-symbols-outlined text-[16px]">upload_file</span> <span className="hidden sm:inline">Importar</span>
-                          </button>
-
-                          <button onClick={() => setShowAddSorteo(!showAddSorteo)} className={`px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors ${showAddSorteo ? 'bg-slate-800 text-white hover:bg-slate-900 border border-slate-800' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
-                             <span className="material-symbols-outlined text-[16px]">{showAddSorteo ? 'close' : 'person_add'}</span> <span className="hidden sm:inline">{showAddSorteo ? 'Cerrar' : 'Añadir'}</span>
-                          </button>
-                          
-                          <button onClick={() => setIsReportModalOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors border border-emerald-600">
-                             <span className="material-symbols-outlined text-[16px]">print</span> Reportes
-                          </button>
-
-                          <button onClick={handleOpenEmailModal} className="bg-primary hover:bg-primary/90 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors border border-primary ml-auto sm:ml-0">
-                             <span className="material-symbols-outlined text-[16px]">forward_to_inbox</span> Notificar <span className="hidden lg:inline">a Visibles</span>
-                          </button>
-
-                           <button onClick={handleOpenWhatsAppModal} className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors border border-emerald-600">
-                              <span className="material-symbols-outlined text-[16px]">chat</span> WhatsApp <span className="hidden lg:inline">Recordatorio</span>
-                           </button>
-
-                          <button onClick={handleOpenCommModal} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors border border-blue-600">
-                             <span className="material-symbols-outlined text-[16px]">campaign</span> Comunicado <span className="hidden lg:inline">a Visibles</span>
-                          </button>
-    </div>
+                      </div>
                   )}
-    </div>
+              </div>
 
               {selectedSorteoProceso && (
-                  <div className={`flex gap-4 animate-in fade-in flex-1 overflow-hidden ${isFullScreen ? 'flex-row' : 'flex-col'}`}>
+                  <div className={`flex gap-3 animate-in fade-in flex-1 min-h-0 overflow-hidden ${isFullScreen ? 'flex-row' : 'flex-col'}`}>
                      
                      {/* LEFT COLUMN (Table & Tools) */}
-                     <div className={`flex flex-col gap-4 flex-1 ${isFullScreen ? 'overflow-hidden' : 'overflow-visible'}`}>
-                         {/* Dashboard (Top when not fullscreen) */}
+                     <div className="flex flex-col gap-3 flex-1 min-h-0 overflow-hidden">
+                         {/* Compact 1-Line Progress Strip + Modal for Cargo Cards */}
                          {!isFullScreen && sorteoDashboardStats.length > 0 && (() => {
                              const totalConfirmados = sorteoDashboardStats.reduce((acc, s) => acc + s.confirmados, 0);
                              const totalRequeridos = sorteoDashboardStats.reduce((acc, s) => acc + s.requerida, 0);
                              const totalPendientes = sorteoDashboardStats.reduce((acc, s) => acc + s.pendientes, 0);
+                             const pctGlobal = totalRequeridos > 0 ? Math.min(100, Math.round((totalConfirmados / totalRequeridos) * 100)) : 0;
+                             const pinnedStat = pinnedCargo ? sorteoDashboardStats.find(s => s.cargo === pinnedCargo) : null;
+                             const pinnedPct = pinnedStat && pinnedStat.requerida > 0 ? Math.min(100, Math.round((pinnedStat.confirmados / pinnedStat.requerida) * 100)) : 0;
                              return (
-                             <div className={`bg-white rounded-xl border border-slate-200 shadow-sm shrink-0 transition-all ${showConfirmProgress ? 'p-5' : 'px-5 py-3'}`}>
-                                 <div className={`flex flex-wrap items-center justify-between gap-2 ${showConfirmProgress ? 'mb-3' : ''}`}>
-                                     <button
-                                         type="button"
-                                         onClick={() => setShowConfirmProgress(v => !v)}
-                                         className="flex flex-wrap items-center gap-2 text-left group cursor-pointer"
-                                         title={showConfirmProgress ? 'Minimizar panel de progreso' : 'Mostrar panel de progreso'}
-                                     >
-                                         <span className="material-symbols-outlined text-primary">monitoring</span>
-                                         <h4 className="font-bold text-slate-900 text-sm group-hover:text-primary transition-colors">
-                                             Progreso de Confirmaciones
-                                         </h4>
+                             <>
+                                 <div className="bg-white rounded-xl border border-slate-200 shadow-sm shrink-0 px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+                                     <div className="flex flex-wrap items-center gap-2.5">
+                                         <span className="material-symbols-outlined text-primary text-[18px]">monitoring</span>
+                                         <span className="font-bold text-slate-900 text-xs sm:text-sm">Progreso de Confirmaciones</span>
                                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
                                              {totalConfirmados} / {totalRequeridos} confirmados
                                          </span>
@@ -2458,35 +2671,119 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                                  {totalPendientes} pendientes
                                              </span>
                                          )}
-                                     </button>
+                                         <div className="hidden sm:flex items-center gap-2 ml-1">
+                                             <div className="w-24 bg-slate-100 rounded-full h-2 overflow-hidden border border-slate-200">
+                                                 <div className="bg-emerald-500 h-full transition-all duration-300" style={{ width: `${pctGlobal}%` }} />
+                                             </div>
+                                             <span className="text-[11px] font-bold text-slate-500">{pctGlobal}%</span>
+                                         </div>
+
+                                         {pinnedStat && (
+                                             <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-amber-50/90 border border-amber-200 text-amber-950 ml-1 shadow-2xs">
+                                                 <span className="material-symbols-outlined text-[15px] text-amber-600">push_pin</span>
+                                                 <span className="text-[11px] font-black uppercase tracking-tight max-w-[200px] truncate" title={pinnedStat.cargo}>
+                                                     {pinnedStat.cargo}
+                                                 </span>
+                                                 <span className={`text-[11px] font-black ${pinnedPct >= 100 ? 'text-emerald-700' : 'text-amber-900'}`}>
+                                                     {pinnedStat.confirmados} / {pinnedStat.requerida}
+                                                 </span>
+                                                 <div className="hidden md:flex items-center gap-1.5">
+                                                     <div className="w-16 bg-amber-100 rounded-full h-1.5 overflow-hidden border border-amber-200/80">
+                                                         <div className={`h-full transition-all duration-300 ${pinnedPct >= 100 ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${pinnedPct}%` }} />
+                                                     </div>
+                                                     <span className="text-[10px] font-bold text-amber-700">{pinnedPct}%</span>
+                                                 </div>
+                                                 {pinnedStat.pendientes > 0 && (
+                                                     <span className="text-[10px] font-bold text-indigo-700 bg-white/80 px-1.5 py-0.5 rounded border border-amber-200/80">
+                                                         {pinnedStat.pendientes} pend.
+                                                     </span>
+                                                 )}
+                                                 <button
+                                                     type="button"
+                                                     onClick={() => togglePinCargo(pinnedStat.cargo)}
+                                                     title="Desanclar rubro"
+                                                     className="text-amber-600 hover:text-rose-600 hover:bg-amber-100 rounded p-0.5 transition-colors leading-none"
+                                                 >
+                                                     <span className="material-symbols-outlined text-[14px]">close</span>
+                                                 </button>
+                                             </div>
+                                         )}
+                                     </div>
 
                                      <button
                                          type="button"
-                                         onClick={() => setShowConfirmProgress(v => !v)}
-                                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors"
+                                         onClick={() => { setIsProgressMinimized(false); setShowConfirmProgress(true); }}
+                                         className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors"
                                      >
-                                         <span className="material-symbols-outlined text-[16px]">
-                                             {showConfirmProgress ? 'unfold_less' : 'unfold_more'}
-                                         </span>
-                                         {showConfirmProgress ? 'Minimizar' : 'Mostrar cuadro'}
+                                         <span className="material-symbols-outlined text-[16px]">grid_view</span>
+                                         Cuadro por Cargo
                                      </button>
                                  </div>
 
-                                 {showConfirmProgress && (
-                                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                                 {showConfirmProgress && !isProgressMinimized && (
+                                     <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs" onClick={() => setShowConfirmProgress(false)}>
+                                         <div className="bg-white rounded-2xl w-full max-w-5xl max-h-[85vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+                                             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+                                                 <div className="flex items-center gap-2.5">
+                                                     <span className="material-symbols-outlined text-primary">monitoring</span>
+                                                     <h3 className="font-bold text-slate-900 text-sm">Progreso por Cargo</h3>
+                                                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200">
+                                                         {totalConfirmados} / {totalRequeridos} confirmados
+                                                     </span>
+                                                 </div>
+                                                 <div className="flex items-center gap-1">
+                                                     <button
+                                                         type="button"
+                                                         onClick={() => setIsProgressMinimized(true)}
+                                                         title="Minimizar en esquina (seguir viendo en vivo)"
+                                                         className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 transition-colors flex items-center gap-1 text-xs font-bold"
+                                                     >
+                                                         <span className="material-symbols-outlined text-[18px]">picture_in_picture_alt</span>
+                                                     </button>
+                                                     <button type="button" onClick={() => setShowConfirmProgress(false)} title="Cerrar" className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors">
+                                                         <span className="material-symbols-outlined text-[20px]">close</span>
+                                                     </button>
+                                                 </div>
+                                             </div>
+                                             <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                                      {sorteoDashboardStats.map(stat => {
                                          const pct = stat.requerida > 0 ? Math.round((stat.confirmados / stat.requerida) * 100) : 0;
+                                         const isPinned = pinnedCargo === stat.cargo;
                                          return (
-                                            <div key={stat.cargo} className={`p-3 rounded-xl border bg-white flex flex-col relative overflow-hidden transition-all hover:bg-slate-50 ${pct >= 100 ? 'border-emerald-200' : 'border-slate-200'}`}>
-                                                <div className="font-bold text-[10px] text-slate-600 uppercase tracking-wider mb-2 leading-tight min-h-[28px]">{stat.cargo}</div>
+                                            <div key={stat.cargo} className={`p-3 rounded-xl border bg-white flex flex-col relative overflow-hidden transition-all hover:bg-slate-50 ${isPinned ? 'border-amber-400 ring-1 ring-amber-300' : pct >= 100 ? 'border-emerald-200' : 'border-slate-200'}`}>
+                                                <div className="flex items-start justify-between gap-2 mb-2 min-h-[28px]">
+                                                    <div className="font-bold text-[10px] text-slate-600 uppercase tracking-wider leading-tight">{stat.cargo}</div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => togglePinCargo(stat.cargo)}
+                                                        title={isPinned ? 'Desanclar de la barra' : 'Anclar en barra de progreso'}
+                                                        className={`p-1 rounded-lg transition-colors shrink-0 ${
+                                                            isPinned
+                                                                ? 'bg-amber-100 text-amber-700 hover:bg-amber-200'
+                                                                : 'text-slate-400 hover:text-amber-600 hover:bg-slate-100'
+                                                        }`}
+                                                    >
+                                                        <span className="material-symbols-outlined text-[15px]">push_pin</span>
+                                                    </button>
+                                                </div>
                                                 <div className="flex items-end gap-1.5">
                                                     <span className={`text-2xl font-black leading-none ${pct >= 100 ? 'text-emerald-600' : 'text-slate-900'}`}>{stat.confirmados}</span>
                                                     <span className="text-xs font-medium text-slate-500 mb-0.5 whitespace-nowrap">/ {stat.requerida} requeridos</span>
     </div>
-                                                <div className="mt-2 text-[10px] font-bold text-indigo-600 flex items-center gap-1 bg-indigo-50 w-fit px-1.5 py-0.5 rounded mb-2">
-                                                    <span className="material-symbols-outlined text-[14px]">hourglass_top</span>
-                                                    {stat.pendientes} notif. pendientes
-    </div>
+                                                <div className="mt-2 flex flex-wrap items-center gap-1.5 mb-2">
+                                                    <span className="text-[10px] font-bold text-indigo-600 flex items-center gap-1 bg-indigo-50 px-1.5 py-0.5 rounded">
+                                                        <span className="material-symbols-outlined text-[13px]">hourglass_top</span>
+                                                        {stat.pendientes} pend.
+                                                    </span>
+                                                    <span className={`text-[10px] font-bold flex items-center gap-0.5 px-1.5 py-0.5 rounded ${stat.expirados > 0 ? 'bg-orange-50 text-orange-700' : 'bg-slate-50 text-slate-400'}`} title="Expirados">
+                                                        <span className="material-symbols-outlined text-[12px]">timer_off</span>
+                                                        {stat.expirados} exp.
+                                                    </span>
+                                                    <span className={`text-[10px] font-bold flex items-center gap-0.5 px-1.5 py-0.5 rounded ${stat.rechazados > 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-50 text-slate-400'}`} title="Rechazados">
+                                                        <span className="material-symbols-outlined text-[12px]">cancel</span>
+                                                        {stat.rechazados} rech.
+                                                    </span>
+                                                </div>
                                                 
                                                 {stat.confirmados > 0 && (() => {
                                                     const hasExistingSchedule = sorteos.some(
@@ -2577,9 +2874,77 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
     </div>
                                          )
                                      })}
-    </div>
+                                             </div>
+                                         </div>
+                                     </div>
                                  )}
-    </div>
+
+                                 {showConfirmProgress && isProgressMinimized && (
+                                     <div className="fixed bottom-4 right-4 z-[220] w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
+                                         <div className="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+                                             <div className="flex items-center gap-2 min-w-0">
+                                                 <span className="relative flex h-2 w-2 shrink-0">
+                                                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                                     <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+                                                 </span>
+                                                 <span className="text-xs font-bold truncate">Progreso en vivo</span>
+                                                 <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-white/15 text-white shrink-0">
+                                                     {totalConfirmados}/{totalRequeridos}
+                                                 </span>
+                                             </div>
+                                             <div className="flex items-center gap-0.5 shrink-0">
+                                                 <button
+                                                     type="button"
+                                                     onClick={() => setIsProgressMinimized(false)}
+                                                     title="Expandir cuadro"
+                                                     className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                                                 >
+                                                     <span className="material-symbols-outlined text-[16px]">open_in_full</span>
+                                                 </button>
+                                                 <button
+                                                     type="button"
+                                                     onClick={() => { setIsProgressMinimized(false); setShowConfirmProgress(false); }}
+                                                     title="Cerrar"
+                                                     className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                                                 >
+                                                     <span className="material-symbols-outlined text-[16px]">close</span>
+                                                 </button>
+                                             </div>
+                                         </div>
+                                         <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                                             {[...sorteoDashboardStats]
+                                                 .sort((a, b) => (a.cargo === pinnedCargo ? -1 : b.cargo === pinnedCargo ? 1 : 0))
+                                                 .map(stat => {
+                                                     const pct = stat.requerida > 0 ? Math.min(100, Math.round((stat.confirmados / stat.requerida) * 100)) : 0;
+                                                     const isPinned = pinnedCargo === stat.cargo;
+                                                     return (
+                                                         <div key={stat.cargo} className={`px-3.5 py-2 flex flex-col gap-1 ${isPinned ? 'bg-amber-50/70' : 'hover:bg-slate-50'}`}>
+                                                             <div className="flex items-center justify-between gap-2">
+                                                                 <span className="text-[10px] font-bold text-slate-700 uppercase truncate flex items-center gap-1" title={stat.cargo}>
+                                                                     {isPinned && <span className="material-symbols-outlined text-[12px] text-amber-600 shrink-0">push_pin</span>}
+                                                                     <span className="truncate">{stat.cargo}</span>
+                                                                 </span>
+                                                                 <span className={`text-[11px] font-black shrink-0 ${pct >= 100 ? 'text-emerald-600' : 'text-slate-900'}`}>
+                                                                     {stat.confirmados}/{stat.requerida}
+                                                                 </span>
+                                                             </div>
+                                                             <div className="flex items-center justify-between gap-2">
+                                                                 <div className="flex-1 bg-slate-100 rounded-full h-1.5 overflow-hidden">
+                                                                     <div className={`h-full transition-all duration-300 ${pct >= 100 ? 'bg-emerald-500' : 'bg-primary'}`} style={{ width: `${pct}%` }} />
+                                                                 </div>
+                                                                 <div className="flex items-center gap-1.5 text-[9px] font-bold shrink-0">
+                                                                     {stat.pendientes > 0 && <span className="text-indigo-600">{stat.pendientes}p</span>}
+                                                                     {stat.expirados > 0 && <span className="text-orange-600">{stat.expirados}e</span>}
+                                                                     {stat.rechazados > 0 && <span className="text-rose-600">{stat.rechazados}r</span>}
+                                                                 </div>
+                                                             </div>
+                                                         </div>
+                                                     );
+                                                 })}
+                                         </div>
+                                     </div>
+                                 )}
+                             </>
                              );
                          })()}
 
@@ -2671,13 +3036,12 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                      )}
 
                      {/* Table Container */}
-                     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-visible flex flex-col">
-                        <div className="p-3 border-b border-slate-100 bg-slate-50 rounded-t-xl flex flex-col gap-2 relative z-30">
-                            <div className="flex flex-wrap gap-3 items-center">
-                                <h4 className="text-xs font-black text-slate-500 uppercase tracking-widest mr-2">Filtros:</h4>
+                     <div className="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
+                        <div className="px-3 py-2 border-b border-slate-100 bg-slate-50 rounded-t-xl flex flex-col gap-2 relative z-30 shrink-0">
+                            <div className="flex flex-wrap gap-2 items-center">
                                 <div className="flex bg-white border border-slate-200 rounded-lg overflow-hidden focus-within:ring-1 focus-within:ring-primary">
-                                    <span className="material-symbols-outlined text-slate-400 p-2 text-[18px]">search</span>
-                                    <input type="text" placeholder="Buscar DNI o Nombre..." value={sorteoFilters.search} onChange={e => setSorteoFilters({...sorteoFilters, search: e.target.value})} className="p-2 text-xs outline-none w-48 text-slate-700 font-medium" />
+                                    <span className="material-symbols-outlined text-slate-400 px-2 py-1.5 text-[17px]">search</span>
+                                    <input type="text" placeholder="Buscar DNI o Nombre..." value={sorteoFilters.search} onChange={e => setSorteoFilters({...sorteoFilters, search: e.target.value})} className="py-1.5 pr-2 text-xs outline-none w-48 sm:w-56 text-slate-700 font-medium" />
                                 </div>
 
                                 {/* Selector múltiple de Cargos */}
@@ -2786,19 +3150,28 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                     )}
                                 </div>
 
-                                <select value={sorteoFilters.condicion} onChange={e => setSorteoFilters({...sorteoFilters, condicion: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
+                                <select value={sorteoFilters.condicion} onChange={e => setSorteoFilters({...sorteoFilters, condicion: e.target.value})} className="py-1.5 px-2.5 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
                                     <option value="">Toda Condición</option>
                                     {uniqueCondicionesSorteos.map(c => <option key={c} value={c}>{c}</option>)}
                                 </select>
-                                <select value={sorteoFilters.estado} onChange={e => setSorteoFilters({...sorteoFilters, estado: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
+                                <select value={sorteoFilters.estado} onChange={e => setSorteoFilters({...sorteoFilters, estado: e.target.value})} className="py-1.5 px-2.5 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white">
                                     <option value="">Todos los Estados</option>
                                     {uniqueEstadosSorteos.map(e => <option key={e} value={e}>{e}</option>)}
                                 </select>
-                                <select value={sorteoFilters.huella} onChange={e => setSorteoFilters({...sorteoFilters, huella: e.target.value})} className="p-2 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white font-medium text-slate-700">
+                                <select value={sorteoFilters.huella} onChange={e => setSorteoFilters({...sorteoFilters, huella: e.target.value})} className="py-1.5 px-2.5 text-xs border border-slate-200 rounded-lg outline-none cursor-pointer bg-white font-medium text-slate-700">
                                     <option value="">Todas las Huellas ({huellaStats.total})</option>
                                     <option value="con_huella">🟢 Con Huella ({huellaStats.conHuella})</option>
                                     <option value="sin_huella">🔴 Sin Huella ({huellaStats.sinHuella})</option>
                                 </select>
+                                {(sorteoFilters.search || sorteoFilters.cargos.length > 0 || sorteoFilters.condicion || sorteoFilters.estado || sorteoFilters.huella) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSorteoFilters({ search: '', cargos: [], condicion: '', estado: '', huella: '' })}
+                                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors"
+                                    >
+                                        ✕ Limpiar
+                                    </button>
+                                )}
                                 <span className="ml-auto text-[11px] font-bold text-slate-500">
                                     Mostrando {filteredSorteos.length} de {sorteos.length}
                                 </span>
@@ -2829,26 +3202,26 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                 </div>
                             )}
                         </div>
-                        <div className="overflow-x-auto max-h-[600px]">
+                        <div className="flex-1 min-h-0 overflow-auto">
                             <table className="w-full text-left border-collapse">
-                                <thead className="bg-slate-50 uppercase text-[10px] font-black text-slate-500 tracking-wider sticky top-0">
+                                <thead className="bg-slate-50 uppercase text-[10px] font-black text-slate-500 tracking-wider sticky top-0 z-10 shadow-xs">
                                    <tr>
-                                       <th className="p-4 border-b border-slate-200 text-center">N°</th>
-                                       <th className="p-4 border-b border-slate-200">Personal</th>
-                                       <th className="p-4 border-b border-slate-200">Cargo</th>
-                                       <th className="p-4 border-b border-slate-200">Condición</th>
-                                       <th className="p-4 border-b border-slate-200">Contacto</th>
-                                       <th className="p-4 border-b border-slate-200">Estado Confirmación</th>
-                                       <th className="p-4 border-b border-slate-200 text-center">Acción Manual</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200 text-center w-12">N°</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200">Personal</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200">Cargo</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200">Condición</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200">Contacto</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200">Estado Confirmación</th>
+                                       <th className="py-2.5 px-3 border-b border-slate-200 text-center">Acción Manual</th>
                                    </tr>
                                 </thead>
                                 <tbody className="text-xs text-slate-700 divide-y divide-slate-100">
                                    {filteredSorteos.map((s, idx) => (
                                        <tr key={s.id} className={`transition-all border-b border-slate-100 last:border-b-0 ${getCargoColorStyle(s.cargo)}`}>
-                                           <td className="p-4 font-mono font-bold text-slate-400 text-center">
+                                           <td className="py-2 px-3 font-mono font-bold text-slate-400 text-center">
                                               {idx + 1}
                                            </td>
-                                           <td className="p-4">
+                                           <td className="py-2 px-3">
                                               <div className="flex items-center gap-2.5">
                                                  {/* LED Indicador de Huella Asignada */}
                                                  <button
@@ -2888,41 +3261,41 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                                  </div>
                                               </div>
                                            </td>
-                                           <td className="p-4 font-bold text-slate-700 text-[10px] uppercase leading-tight max-w-[150px]">
+                                           <td className="py-2 px-3 font-bold text-slate-700 text-[10px] uppercase leading-tight max-w-[210px]">
                                               {s.cargo}
                                            </td>
-                                           <td className="p-4">
-                                              <span className={`px-2 py-1 rounded-md font-black text-[9px] uppercase tracking-wider ${s.condicion_sorteo.toLowerCase() === 'titular' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
+                                           <td className="py-2 px-3">
+                                              <span className={`px-2 py-0.5 rounded-md font-black text-[9px] uppercase tracking-wider ${s.condicion_sorteo.toLowerCase() === 'titular' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
                                                  {s.condicion_sorteo}
                                               </span>
                                            </td>
-                                           <td className="p-4 text-[10px]">
-                                              {s.email_personal && <p className="text-primary truncate max-w-[150px]">{s.email_personal}</p>}
+                                           <td className="py-2 px-3 text-[11px]">
+                                              {s.email_personal && <p className="text-primary truncate max-w-[240px]" title={s.email_personal}>{s.email_personal}</p>}
                                               {s.telefono && (
-                                                  <div className="flex items-center gap-1.5 mt-0.5">
+                                                  <div className="flex items-center gap-1 mt-0.5">
                                                       <span className="text-slate-500 font-mono">{s.telefono}</span>
                                                       <button 
                                                           type="button"
                                                           onClick={(e) => { e.stopPropagation(); openWhatsAppChat(s); }} 
                                                           title="Enviar Recordatorio por WhatsApp" 
-                                                          className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 p-1 rounded transition-colors inline-flex items-center"
+                                                          className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 p-0.5 rounded transition-colors inline-flex items-center"
                                                       >
                                                           <span className="material-symbols-outlined text-[15px]">chat</span>
                                                       </button>
                                                   </div>
                                               )}
                                            </td>
-                                       <td className="p-4">
-                                           {s.estado_confirmacion === 'Pendiente' && (!s.fecha_limite_confirmacion || new Date(s.fecha_limite_confirmacion).getTime() >= new Date().getTime()) && <span className="bg-yellow-100 text-yellow-700 px-2 py-1 rounded font-bold text-[10px] uppercase">Pendiente</span>}
-                                           {s.estado_confirmacion === 'Pendiente' && s.fecha_limite_confirmacion && new Date(s.fecha_limite_confirmacion).getTime() < new Date().getTime() && <span title="Tiempo límite finalizado" className="bg-orange-100 text-orange-800 px-2 py-1 rounded font-bold text-[10px] uppercase flex items-center gap-1 w-fit cursor-help"><span className="material-symbols-outlined text-[14px]">timer_off</span>Expirado</span>}
-                                           {s.estado_confirmacion === 'Confirmado' && <span className="bg-emerald-100 text-emerald-700 px-2 py-1 rounded font-bold text-[10px] uppercase flex items-center gap-1 w-fit"><span className="material-symbols-outlined text-[14px]">check_circle</span>Confirmado</span>}
+                                       <td className="py-2 px-3">
+                                           {s.estado_confirmacion === 'Pendiente' && (!s.fecha_limite_confirmacion || new Date(s.fecha_limite_confirmacion).getTime() >= new Date().getTime()) && <span className="bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded font-bold text-[10px] uppercase">Pendiente</span>}
+                                           {s.estado_confirmacion === 'Pendiente' && s.fecha_limite_confirmacion && new Date(s.fecha_limite_confirmacion).getTime() < new Date().getTime() && <span title="Tiempo límite finalizado" className="bg-orange-100 text-orange-800 px-2 py-0.5 rounded font-bold text-[10px] uppercase flex items-center gap-1 w-fit cursor-help"><span className="material-symbols-outlined text-[14px]">timer_off</span>Expirado</span>}
+                                           {s.estado_confirmacion === 'Confirmado' && <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded font-bold text-[10px] uppercase flex items-center gap-1 w-fit"><span className="material-symbols-outlined text-[14px]">check_circle</span>Confirmado</span>}
                                            {s.estado_confirmacion === 'Rechazado' && (
-                                               <span title={s.motivo_rechazo || 'Sin motivo'} className="bg-red-100 text-red-700 px-2 py-1 rounded font-bold text-[10px] uppercase flex items-center gap-1 w-fit cursor-help">
+                                               <span title={s.motivo_rechazo || 'Sin motivo'} className="bg-red-100 text-red-700 px-2 py-0.5 rounded font-bold text-[10px] uppercase flex items-center gap-1 w-fit cursor-help">
                                                    <span className="material-symbols-outlined text-[14px]">cancel</span>Rechazado
                                                </span>
                                            )}
                                        </td>
-                                           <td className="p-4">
+                                           <td className="py-2 px-3">
                                                 <div className="flex gap-1 justify-center">
                                                     {s.telefono && (
                                                         <button 
@@ -2969,7 +3342,7 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                        </tr>
                                    ))}
                                    {filteredSorteos.length === 0 && (
-                                       <tr><td colSpan={6} className="text-center p-8 text-slate-500">No hay registros que coincidan con los filtros o aún no hay personal asignado para este proceso.</td></tr>
+                                       <tr><td colSpan={7} className="text-center p-8 text-slate-500">No hay registros que coincidan con los filtros o aún no hay personal asignado para este proceso.</td></tr>
                                    )}
                                 </tbody>
                             </table>
@@ -3736,9 +4109,24 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
     </div>
                   
                   <div className="flex justify-between w-full text-xs font-bold text-slate-500">
-                      <span>{emailProgress.current} enviados</span>
-                      <span>{emailProgress.total} total</span>
+                      <span>
+                          <span className="text-emerald-600">{emailProgress.sent} enviados</span>
+                          {emailProgress.failed > 0 && (
+                              <span className="text-rose-600 ml-2">· {emailProgress.failed} fallidos</span>
+                          )}
+                      </span>
+                      <span>{emailProgress.current} / {emailProgress.total}</span>
     </div>
+                  <button
+                      type="button"
+                      onClick={() => {
+                          cancelEmailRef.current = true;
+                          setEmailProgress(prev => prev ? { ...prev, message: 'Deteniendo envío después del correo actual...' } : null);
+                      }}
+                      className="mt-1 px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-colors"
+                  >
+                      Detener envío
+                  </button>
     </div>
     </div>
       )}
