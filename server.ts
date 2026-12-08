@@ -687,6 +687,19 @@ async function startServer() {
   app.post("/api/send-email", emailHandler);
   app.post("/.netlify/functions/send-email", emailHandler);
 
+  app.get("/api/staff-tracking", async (req, res) => {
+    try {
+      const { handler } = await import("./netlify/functions/staff-tracking");
+      const out = await handler({
+        httpMethod: "GET",
+        queryStringParameters: req.query,
+      });
+      res.status(out.statusCode).type("application/json").send(out.body);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Error interno" });
+    }
+  });
+
   // --- DNI RENIEC (APIsPERU) LOOKUP PROXY ---
   app.get("/api/dni/:numero", async (req, res) => {
     try {

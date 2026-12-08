@@ -207,6 +207,14 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const [showConfirmProgress, setShowConfirmProgress] = useState(false);
   const [isProgressMinimized, setIsProgressMinimized] = useState(false);
   const [pinnedCargo, setPinnedCargo] = useState<string>('');
+  const [showShareTrackingModal, setShowShareTrackingModal] = useState(false);
+  const [shareSelectedCargos, setShareSelectedCargos] = useState<string[]>([]);
+  const [shareExpiryPreset, setShareExpiryPreset] = useState<'24h' | '48h' | '7d' | 'custom' | 'never'>('48h');
+  const [shareCustomExpiry, setShareCustomExpiry] = useState('');
+  const [shareTitle, setShareTitle] = useState('');
+  const [trackingLinksList, setTrackingLinksList] = useState<any[]>([]);
+  const [loadingTrackingLinks, setLoadingTrackingLinks] = useState(false);
+  const [creatingTrackingLink, setCreatingTrackingLink] = useState(false);
   const [showNotifyMenu, setShowNotifyMenu] = useState(false);
   const [showActionsMenu, setShowActionsMenu] = useState(false);
   const notifyMenuRef = useRef<HTMLDivElement>(null);
@@ -239,6 +247,116 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
       }
       return next;
     });
+  };
+
+  const buildTrackingPublicUrl = (token: string) => {
+    return `${window.location.origin}/#/seguimiento-personal?token=${encodeURIComponent(token)}`;
+  };
+
+  const fetchTrackingLinks = async (procesoId: string) => {
+    if (!procesoId) return;
+    setLoadingTrackingLinks(true);
+    try {
+      const { data, error } = await supabase
+        .from('personal_tracking_links')
+        .select('*')
+        .eq('proceso_id', procesoId)
+        .order('created_at', { ascending: false });
+      if (!error && data) {
+        setTrackingLinksList(data);
+      }
+    } catch {
+      /* ignore if table not created yet */
+    } finally {
+      setLoadingTrackingLinks(false);
+    }
+  };
+
+  const openShareTrackingModal = () => {
+    const defaultCargos = pinnedCargo
+      ? [pinnedCargo]
+      : sorteoDashboardStats.length > 0
+        ? [sorteoDashboardStats[0].cargo]
+        : [];
+    setShareSelectedCargos(defaultCargos);
+    setShareExpiryPreset('48h');
+    setShareCustomExpiry('');
+    setShareTitle('');
+    setShowShareTrackingModal(true);
+    if (selectedSorteoProceso) {
+      fetchTrackingLinks(selectedSorteoProceso);
+    }
+  };
+
+  const createTrackingLink = async () => {
+    if (!selectedSorteoProceso) return;
+    if (shareSelectedCargos.length === 0) {
+      notify('Selecciona al menos un rubro para compartir.', 'warning');
+      return;
+    }
+    let expiresAt: string | null = null;
+    const now = Date.now();
+    if (shareExpiryPreset === '24h') expiresAt = new Date(now + 24 * 3600 * 1000).toISOString();
+    else if (shareExpiryPreset === '48h') expiresAt = new Date(now + 48 * 3600 * 1000).toISOString();
+    else if (shareExpiryPreset === '7d') expiresAt = new Date(now + 7 * 24 * 3600 * 1000).toISOString();
+    else if (shareExpiryPreset === 'custom') {
+      if (!shareCustomExpiry) {
+        notify('Selecciona la fecha y hora límite de vigencia.', 'warning');
+        return;
+      }
+      expiresAt = new Date(shareCustomExpiry).toISOString();
+    }
+
+    setCreatingTrackingLink(true);
+    try {
+      const token =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID().replace(/-/g, '')
+          : Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+      const { data, error } = await supabase
+        .from('personal_tracking_links')
+        .insert([{
+          token,
+          proceso_id: selectedSorteoProceso,
+          cargos: shareSelectedCargos,
+          titulo: shareTitle.trim() || null,
+          activo: true,
+          expires_at: expiresAt,
+          created_by: user?.name || 'Sistema'
+        }])
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      const url = buildTrackingPublicUrl(token);
+      try {
+        await navigator.clipboard.writeText(url);
+        notify('Enlace generado y copiado al portapapeles.', 'success');
+      } catch {
+        notify('Enlace generado correctamente.', 'success');
+      }
+      if (data) setTrackingLinksList(prev => [data, ...prev]);
+    } catch (err: any) {
+      notify(err?.message || 'Error al generar enlace. Verifica que la tabla personal_tracking_links exista en Supabase.', 'error');
+    } finally {
+      setCreatingTrackingLink(false);
+    }
+  };
+
+  const toggleTrackingLinkActive = async (linkId: string, currentActive: boolean) => {
+    try {
+      const { error } = await supabase
+        .from('personal_tracking_links')
+        .update({ activo: !currentActive })
+        .eq('id', linkId);
+      if (error) throw error;
+      setTrackingLinksList(prev => prev.map(l => (l.id === linkId ? { ...l, activo: !currentActive } : l)));
+      notify(!currentActive ? 'Enlace reactivado.' : 'Enlace desactivado.', 'info');
+    } catch (err: any) {
+      notify(err?.message || 'Error al actualizar enlace', 'error');
+    }
   };
 
   useEffect(() => {
@@ -2731,7 +2849,16 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
                                                          {totalConfirmados} / {totalRequeridos} confirmados
                                                      </span>
                                                  </div>
-                                                 <div className="flex items-center gap-1">
+                                                 <div className="flex items-center gap-1.5">
+                                                     <button
+                                                         type="button"
+                                                         onClick={openShareTrackingModal}
+                                                         title="Generar enlace público de solo lectura por rubro"
+                                                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold transition-colors"
+                                                     >
+                                                         <span className="material-symbols-outlined text-[15px]">share</span>
+                                                         Compartir link
+                                                     </button>
                                                      <button
                                                          type="button"
                                                          onClick={() => setIsProgressMinimized(true)}
@@ -3875,6 +4002,174 @@ Agradecemos de antemano su valiosa colaboración y compromiso con el normal desa
     </div>
     </div>
     </div>
+      )}
+
+      {/* Share Tracking Link Modal */}
+      {showShareTrackingModal && (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs" onClick={() => setShowShareTrackingModal(false)}>
+          <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[88vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-indigo-600">share</span>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Compartir Seguimiento (Solo Lectura)</h3>
+                  <p className="text-[11px] text-slate-500">Enlace móvil para ver avances, llamar o enviar WhatsApp sin poder editar datos.</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setShowShareTrackingModal(false)} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60">
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex flex-col gap-4">
+              {/* Select Cargos */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-black text-slate-600 uppercase tracking-wider">Rubros incluidos ({shareSelectedCargos.length})</label>
+                  <div className="flex items-center gap-2 text-[11px] font-bold">
+                    <button type="button" onClick={() => setShareSelectedCargos(sorteoDashboardStats.map(s => s.cargo))} className="text-indigo-600 hover:underline">Todos</button>
+                    <span className="text-slate-300">|</span>
+                    <button type="button" onClick={() => setShareSelectedCargos([])} className="text-slate-500 hover:underline">Ninguno</button>
+                  </div>
+                </div>
+                <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                  {sorteoDashboardStats.map(stat => {
+                    const checked = shareSelectedCargos.includes(stat.cargo);
+                    return (
+                      <label key={stat.cargo} className={`flex items-center justify-between px-3 py-2 text-xs cursor-pointer ${checked ? 'bg-indigo-50/70 font-bold text-indigo-900' : 'hover:bg-slate-50 text-slate-700'}`}>
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => setShareSelectedCargos(prev => prev.includes(stat.cargo) ? prev.filter(c => c !== stat.cargo) : [...prev, stat.cargo])}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span className="truncate">{stat.cargo}</span>
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">{stat.confirmados}/{stat.requerida}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Title + Expiry */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Título opcional</label>
+                  <input
+                    type="text"
+                    placeholder="Ej. Seguimiento Jurado Receptor"
+                    value={shareTitle}
+                    onChange={e => setShareTitle(e.target.value)}
+                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Vigencia del enlace</label>
+                  <select
+                    value={shareExpiryPreset}
+                    onChange={e => setShareExpiryPreset(e.target.value as any)}
+                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs font-bold text-slate-700 bg-white outline-none focus:border-indigo-400"
+                  >
+                    <option value="24h">24 horas</option>
+                    <option value="48h">48 horas (Recomendado)</option>
+                    <option value="7d">7 días</option>
+                    <option value="custom">Fecha y hora exacta...</option>
+                    <option value="never">Sin límite (hasta revocar)</option>
+                  </select>
+                </div>
+              </div>
+
+              {shareExpiryPreset === 'custom' && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Fecha y hora límite</label>
+                  <input
+                    type="datetime-local"
+                    value={shareCustomExpiry}
+                    onChange={e => setShareCustomExpiry(e.target.value)}
+                    className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-indigo-400"
+                  />
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={createTrackingLink}
+                disabled={creatingTrackingLink || shareSelectedCargos.length === 0}
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 transition-colors"
+              >
+                <span className="material-symbols-outlined text-[17px]">add_link</span>
+                {creatingTrackingLink ? 'Generando enlace...' : 'Generar y copiar enlace'}
+              </button>
+
+              {/* Existing Links List */}
+              <div className="border-t border-slate-100 pt-3">
+                <h4 className="text-xs font-black text-slate-600 uppercase tracking-wider mb-2">
+                  Enlaces generados en este proceso ({trackingLinksList.length})
+                </h4>
+                {loadingTrackingLinks ? (
+                  <p className="text-xs text-slate-400 py-3 text-center">Cargando enlaces...</p>
+                ) : trackingLinksList.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-3 text-center">Aún no hay enlaces generados para este proceso.</p>
+                ) : (
+                  <div className="flex flex-col gap-2 max-h-52 overflow-y-auto">
+                    {trackingLinksList.map(link => {
+                      const isExpired = link.expires_at && new Date(link.expires_at).getTime() < Date.now();
+                      const isUsable = link.activo && !isExpired;
+                      const url = buildTrackingPublicUrl(link.token);
+                      return (
+                        <div key={link.id} className={`p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${isUsable ? 'bg-white border-slate-200' : 'bg-slate-50 border-slate-200/70 opacity-75'}`}>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${!link.activo ? 'bg-slate-200 text-slate-600' : isExpired ? 'bg-orange-100 text-orange-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                                {!link.activo ? 'Desactivado' : isExpired ? 'Expirado' : 'Activo'}
+                              </span>
+                              <span className="font-bold text-slate-800 truncate">
+                                {link.titulo || `${(link.cargos || []).length} rubro(s)`}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 truncate mt-0.5" title={(link.cargos || []).join(', ')}>
+                              {(link.cargos || []).join(', ')}
+                            </p>
+                            <p className="text-[10px] text-slate-400 mt-0.5">
+                              {link.expires_at
+                                ? `Vence: ${new Date(link.expires_at).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}`
+                                : 'Sin fecha límite'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(url);
+                                  notify('Enlace copiado al portapapeles.', 'success');
+                                } catch {
+                                  notify(url, 'info');
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] flex items-center gap-1"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">content_copy</span> Copiar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleTrackingLinkActive(link.id, link.activo)}
+                              className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] ${link.activo ? 'bg-rose-50 hover:bg-rose-100 text-rose-700' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'}`}
+                            >
+                              {link.activo ? 'Desactivar' : 'Reactivar'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Import Sorteos Modal */}

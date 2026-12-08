@@ -36,6 +36,7 @@ import { PostulantEntryControl } from './pages/PostulantEntryControl';
 import { Login } from './pages/Login';
 import { Unsubscribe } from './pages/Unsubscribe';
 import { PublicDocumentVerification } from './pages/PublicDocumentVerification';
+import { StaffTrackingPublic } from './pages/StaffTrackingPublic';
 import { ChatBot } from './components/ChatBot';
 import { ToastContainer } from './components/Toast';
 import { EntryTransition } from './components/EntryTransition';
@@ -251,6 +252,12 @@ function App() {
   const getContextualTransition = () => {
     try {
       const path = (window.location.hash || '') + (window.location.pathname || '') + (window.location.search || '');
+      if (path.includes('seguimiento-personal')) {
+        return {
+          message: 'Cargando seguimiento de personal...',
+          subMessage: 'Consulta en Tiempo Real · Dirección de Admisión',
+        };
+      }
       if (path.includes('staff-confirm')) {
         return {
           message: 'Cargando confirmación de sorteo...',
@@ -295,6 +302,7 @@ function App() {
         <Routes>
           <Route path="/login" element={<Login onLogin={(u) => { setUser(u); addToast(`Bienvenido, ${u.name}`); }} />} />
           <Route path="/staff-confirm" element={<StaffConfirmation />} />
+          <Route path="/seguimiento-personal" element={<StaffTrackingPublic />} />
           <Route path="/unsubscribe" element={<Unsubscribe />} />
           <Route path="/validar/:code" element={<PublicDocumentVerification />} />
           <Route path="/validar" element={<PublicDocumentVerification />} />
@@ -398,6 +406,7 @@ function App() {
                 )}
                 
                 <Route path="/staff-confirm" element={<StaffConfirmation />} />
+                <Route path="/seguimiento-personal" element={<StaffTrackingPublic />} />
                 <Route path="/unsubscribe" element={<Unsubscribe />} />
 
                 <Route path="/validar/:code" element={<PublicDocumentVerification />} />
