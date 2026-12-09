@@ -134,7 +134,7 @@ export function generateStaffNotificationHtml(data: StaffEmailData): string {
                 <tr>
                   <td style="padding: 18px 20px;">
                     <p style="margin: 0 0 12px 0; font-size: 12px; font-weight: 800; letter-spacing: 1px; color: #790000; text-transform: uppercase;">
-                      📋 RESULTADO DEL SORTEO OFICIAL
+                      📋 RESUMEN DE PARTICIPACIÓN
                     </p>
                     <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
                       <tr>
@@ -151,7 +151,7 @@ export function generateStaffNotificationHtml(data: StaffEmailData): string {
                         <td style="padding: 5px 0; font-size: 13px; color: #0f172a; font-weight: 600;">${data.procesoNombre}</td>
                       </tr>
                       <tr>
-                        <td style="padding: 5px 0; font-size: 13px; color: #64748b;"><strong>Rubro / Cargo Sorteado:</strong></td>
+                        <td style="padding: 5px 0; font-size: 13px; color: #64748b;"><strong>Rubro / Cargo:</strong></td>
                         <td style="padding: 5px 0;">
                           <span style="display: inline-block; background-color: #fef3c7; color: #92400e; font-weight: 800; font-size: 13px; padding: 4px 10px; border-radius: 6px; border: 1px solid #fde68a;">
                             ${data.cargo}
@@ -214,7 +214,7 @@ export function generateStaffNotificationHtml(data: StaffEmailData): string {
 
               <!-- NOTA DE IMPEDIMENTO / JUSTIFICACIÓN -->
               <p style="margin: 22px 0 0 0; font-size: 13px; color: #475569; text-align: center; line-height: 1.6;">
-                En caso de presentar algún impedimento justificado que le imposibilite participar, por favor presione "<strong>DECLINO</strong> mi participación" para registrar el motivo a la brevedad posible y coordinar oportunamente con el personal suplente.
+                En caso de presentar algún impedimento justificado que le imposibilite participar, por favor presione "<strong>DECLINO</strong> mi participación" para registrar el motivo a la brevedad posible.
               </p>
 
             </td>
