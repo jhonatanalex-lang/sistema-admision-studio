@@ -490,17 +490,44 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
     }
   };
 
-  const handleGenerateExcel = () => {
-      const data = filteredSorteos.map(s => ({
-          'DNI': s.dni,
-          'Nombres': s.nombres,
-          'Cargo': s.cargo,
-          'Condición': s.condicion_sorteo,
-          'Huella Asignada': s.has_fingerprint ? 'SÍ' : 'NO',
-          'Estado': s.estado_confirmacion,
-          'Correo': s.email_personal,
-          'Teléfono': s.telefono,
-      }));
+  const handleGenerateExcel = async () => {
+      const normalizeDni = (d?: string | null) => String(d || '').trim().replace(/\D/g, '').padStart(8, '0');
+      const uniqueDnis = Array.from(new Set(filteredSorteos.map(s => normalizeDni(s.dni)).filter(Boolean)));
+      const dirMap = new Map<string, { condicion?: string; departamento_cargo?: string; escuela_profesional?: string }>();
+
+      if (uniqueDnis.length > 0) {
+          const chunkSize = 200;
+          for (let i = 0; i < uniqueDnis.length; i += chunkSize) {
+              const chunk = uniqueDnis.slice(i, i + chunkSize);
+              const { data: dirRows } = await supabase
+                  .from('personal_directorio')
+                  .select('dni, condicion, departamento_cargo, escuela_profesional')
+                  .in('dni', chunk);
+              if (dirRows) {
+                  dirRows.forEach((d: any) => {
+                      const key = normalizeDni(d.dni);
+                      if (key && !dirMap.has(key)) dirMap.set(key, d);
+                  });
+              }
+          }
+      }
+
+      const data = filteredSorteos.map(s => {
+          const dir = dirMap.get(normalizeDni(s.dni));
+          return {
+              'DNI': s.dni,
+              'Nombres': s.nombres,
+              'Cargo': s.cargo,
+              'Condición': s.condicion_sorteo,
+              'Condición (Dir.)': dir?.condicion || '',
+              'Cargo / Dept': dir?.departamento_cargo || '',
+              'Esc. Profesional': dir?.escuela_profesional || '',
+              'Huella Asignada': s.has_fingerprint ? 'SÍ' : 'NO',
+              'Estado': s.estado_confirmacion,
+              'Correo': s.email_personal,
+              'Teléfono': s.telefono,
+          };
+      });
 
       const worksheet = XLSX.utils.json_to_sheet(data);
       const workbook = XLSX.utils.book_new();
