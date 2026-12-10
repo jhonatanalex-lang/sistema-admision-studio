@@ -493,7 +493,7 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
   const handleGenerateExcel = async () => {
       const normalizeDni = (d?: string | null) => String(d || '').trim().replace(/\D/g, '').padStart(8, '0');
       const uniqueDnis = Array.from(new Set(filteredSorteos.map(s => normalizeDni(s.dni)).filter(Boolean)));
-      const dirMap = new Map<string, { condicion?: string; departamento_cargo?: string; escuela_profesional?: string }>();
+      const dirMap = new Map<string, { condicion?: string; categoria_regimen?: string; departamento_cargo?: string; escuela_profesional?: string }>();
 
       if (uniqueDnis.length > 0) {
           const chunkSize = 200;
@@ -501,7 +501,7 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
               const chunk = uniqueDnis.slice(i, i + chunkSize);
               const { data: dirRows } = await supabase
                   .from('personal_directorio')
-                  .select('dni, condicion, departamento_cargo, escuela_profesional')
+                  .select('dni, condicion, categoria_regimen, departamento_cargo, escuela_profesional')
                   .in('dni', chunk);
               if (dirRows) {
                   dirRows.forEach((d: any) => {
@@ -514,12 +514,16 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
 
       const data = filteredSorteos.map(s => {
           const dir = dirMap.get(normalizeDni(s.dni));
+          const condicionDir = [
+              dir?.condicion || '',
+              dir?.categoria_regimen ? `(${dir.categoria_regimen})` : ''
+          ].filter(Boolean).join(' ');
           return {
               'DNI': s.dni,
               'Nombres': s.nombres,
               'Cargo': s.cargo,
               'Condición': s.condicion_sorteo,
-              'Condición (Dir.)': dir?.condicion || '',
+              'Condición (Dir.)': condicionDir,
               'Cargo / Dept': dir?.departamento_cargo || '',
               'Esc. Profesional': dir?.escuela_profesional || '',
               'Huella Asignada': s.has_fingerprint ? 'SÍ' : 'NO',
