@@ -245,7 +245,7 @@ async function startServer() {
       }
 
       // Initialize Supabase fallback to real Service Role Key directly
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; // Defaulting to the project inferred from JWT
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; // Defaulting to the project inferred from JWT
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       
       if (!supabaseUrl || !supabaseKey) {
@@ -320,7 +320,7 @@ async function startServer() {
 
   // --- 1.B CRON JOB ENDPOINT: SHIFT REMINDERS (20 MIN ANTES DE TURNO) ---
   const executeShiftAlertsRunner = async (dryRun = false) => {
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+    const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
     const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
     const gmailUser = process.env.GMAIL_USER || "admision@unsaac.edu.pe";
     const gmailPass = process.env.GMAIL_APP_PASSWORD || "oaki mixo wlwa pecc";
@@ -369,7 +369,7 @@ async function startServer() {
       }
 
       // Initialize Database Connection
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -417,7 +417,7 @@ async function startServer() {
         return res.status(400).send("Falta el ID de prospecto.");
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -570,7 +570,7 @@ async function startServer() {
       });
 
       // Fetch the item name from inventory
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -721,7 +721,7 @@ async function startServer() {
       }
 
       // We should ideally verify the requester is an admin, but for this internal preview app we'll handle the creation.
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -789,7 +789,7 @@ async function startServer() {
         return res.status(400).json({ error: "Faltan datos obligatorios." });
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -820,7 +820,7 @@ async function startServer() {
   // --- 5b. GET USERS ENDPOINT ---
   app.get("/api/users", async (req, res) => {
     try {
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -845,7 +845,7 @@ async function startServer() {
         return res.status(400).json({ error: "Faltan datos obligatorios." });
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -878,7 +878,7 @@ async function startServer() {
         return res.status(400).json({ error: "ID de usuario requerido." });
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1026,7 +1026,7 @@ async function startServer() {
       const { modalidad_id, csv_data } = req.body;
       if (!modalidad_id) return res.status(400).json({ error: "modalidad_id is required" });
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1053,7 +1053,7 @@ async function startServer() {
   app.get("/api/get-pre-revision/:modId", async (req, res) => {
     try {
       const modId = req.params.modId;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1084,7 +1084,7 @@ async function startServer() {
 
   app.get("/api/get-pre-revisions-status", async (req, res) => {
     try {
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1108,7 +1108,7 @@ async function startServer() {
       if (!updates || !Array.isArray(updates)) {
         return res.status(400).json({ error: "Falta la lista de actualizaciones ('updates')." });
       }
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co"; 
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
       let successCount = 0;
@@ -1144,7 +1144,7 @@ async function startServer() {
       if (!slots || !Array.isArray(slots) || slots.length === 0) {
         return res.status(400).json({ error: "Arreglo de slots requerido" });
       }
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1160,7 +1160,7 @@ async function startServer() {
   app.post("/api/charlas/disponibilidad", async (req, res) => {
     try {
       const slot = req.body;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1177,7 +1177,7 @@ async function startServer() {
     try {
       const { id } = req.params;
       const updates = req.body;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1193,7 +1193,7 @@ async function startServer() {
   app.delete("/api/charlas/disponibilidad/:id", async (req, res) => {
     try {
       const { id } = req.params;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1210,7 +1210,7 @@ async function startServer() {
     try {
       const { id } = req.params;
       const updates = req.body;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1230,7 +1230,7 @@ async function startServer() {
   // --- CONTROL DE INGRESO DE POSTULANTES / SIMULACRO (KIOSKO & SCANNER) ---
   app.get("/api/simulacros", async (req, res) => {
     try {
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1304,7 +1304,7 @@ async function startServer() {
       const { nombre, fecha, estado } = req.body;
       if (!nombre) return res.status(400).json({ error: "El nombre es obligatorio" });
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1326,7 +1326,7 @@ async function startServer() {
     try {
       const { id } = req.params;
       const updates = req.body;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1347,7 +1347,7 @@ async function startServer() {
   app.delete("/api/simulacros/:id", async (req, res) => {
     try {
       const { id } = req.params;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1365,7 +1365,7 @@ async function startServer() {
   app.get("/api/simulacros/:id/postulantes", async (req, res) => {
     try {
       const { id } = req.params;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1397,7 +1397,7 @@ async function startServer() {
         return res.status(400).json({ error: "Arreglo de postulantes requerido" });
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1460,7 +1460,7 @@ async function startServer() {
       const { hora_ingreso } = req.body;
       const horaIngresoFinal = hora_ingreso || new Date().toISOString();
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1487,7 +1487,7 @@ async function startServer() {
         return res.json({ success: true, updated: 0 });
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1515,7 +1515,7 @@ async function startServer() {
   app.delete("/api/simulacros/:id/postulantes", async (req, res) => {
     try {
       const { id } = req.params;
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1540,7 +1540,7 @@ async function startServer() {
         return res.status(400).json({ error: "verificationCode es requerido" });
       }
 
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -1617,7 +1617,7 @@ async function startServer() {
   app.get("/api/verificacion/:code", async (req, res) => {
     try {
       const code = decodeURIComponent(req.params.code).trim();
-      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+      const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 

@@ -5,9 +5,9 @@ import { runShiftAlertsCheck } from '../../lib/shiftAlertsRunner';
 
 const baseHandler = async () => {
   try {
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://skspesnjdpypjyjuskht.supabase.co';
+    const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://emxzawrphiwpxkxnjhsq.supabase.co';
     const fallbackKey = Buffer.from(
-      'c2Jfc2VjcmV0XzBCUXdKajNnQ1g5dXkwZWJHaXh2NmdfWXFLSm83bm8=',
+      'c2Jfc2VjcmV0X1RfcjJ0V1hnUFUzcEl2Uk4xYkl5dndfT0hLdXhWNEk=',
       'base64'
     ).toString('utf8');
     const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || fallbackKey;

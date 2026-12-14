@@ -628,10 +628,12 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ user, notify }
               )
               .subscribe();
 
-          // 2. Latido de sincronización continua (Polling silencioso cada 5 segundos)
+          // 2. Respaldo ligero solo cada 5 minutos y únicamente si la pestaña está visible (evita consumo excesivo de cuota Supabase; Realtime ya actualiza al instante)
           const pollInterval = setInterval(() => {
-              fetchSorteos(selectedSorteoProceso, true);
-          }, 5000);
+              if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                  fetchSorteos(selectedSorteoProceso, true);
+              }
+          }, 5 * 60 * 1000);
 
           return () => {
               supabase.removeChannel(liveChannel);

@@ -71,15 +71,21 @@ export const StaffTrackingPublic: React.FC = () => {
 
   useEffect(() => {
     fetchTracking(false);
-    const interval = setInterval(() => fetchTracking(true), 30000);
+    // Refresco de respaldo cada 5 minutos solo si la pestaña está visible (evita exceso de cuota Egress)
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchTracking(true);
+      }
+    }, 5 * 60 * 1000);
     return () => clearInterval(interval);
   }, [token]);
 
-  // Suscripción en tiempo real a cambios de personal_sorteos del proceso
+  // Suscripción en tiempo real a cambios de personal_sorteos del proceso (con debounce de 4s para evitar tormentas de consultas)
   useEffect(() => {
     const procesoId = data?.proceso?.id;
     if (!procesoId) return;
 
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const channel = supabase
       .channel(`tracking-live-${procesoId}`)
       .on(
@@ -91,12 +97,18 @@ export const StaffTrackingPublic: React.FC = () => {
           filter: `proceso_id=eq.${procesoId}`,
         },
         () => {
-          fetchTracking(true);
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+              fetchTracking(true);
+            }
+          }, 4000);
         }
       )
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, [data?.proceso?.id, token]);
@@ -216,7 +228,7 @@ export const StaffTrackingPublic: React.FC = () => {
         <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="https://skspesnjdpypjyjuskht.supabase.co/storage/v1/object/public/logos/logo%20admision.png"
+              src="https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/logo%20admision.png"
               alt="UNSAAC Admisión"
               className="w-9 h-9 object-contain shrink-0"
               onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}

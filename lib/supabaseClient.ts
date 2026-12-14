@@ -1,10 +1,10 @@
 import { createClient } from '@supabase/supabase-js';
 import { safeStorage } from './safeStorage';
 
-export const DEFAULT_URL = 'https://skspesnjdpypjyjuskht.supabase.co';
+export const DEFAULT_URL = 'https://emxzawrphiwpxkxnjhsq.supabase.co';
 
 // Clave pública anónima válida y activa de Supabase
-export const VALID_ANON_KEY = 'sb_publishable_XOF0S3kMbtxuQ8sA2fBtHw_ZouUqrBU';
+export const VALID_ANON_KEY = 'sb_publishable_S8Ui_Wg4jVYped2guF30wQ_yPoWwhLL';
 
 // Limpieza de overrides obsoletos en localStorage
 try {

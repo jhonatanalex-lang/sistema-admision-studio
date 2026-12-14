@@ -11,7 +11,7 @@ export const handler = async (event: any) => {
       return { statusCode: 400, body: JSON.stringify({ error: 'Token requerido.' }) };
     }
 
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://skspesnjdpypjyjuskht.supabase.co';
+    const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://emxzawrphiwpxkxnjhsq.supabase.co';
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
     if (!serviceKey) {
       return { statusCode: 500, body: JSON.stringify({ error: 'Configuración de servidor incompleta.' }) };

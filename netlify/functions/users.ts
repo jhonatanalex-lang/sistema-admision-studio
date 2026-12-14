@@ -1,9 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+const SUPABASE_URL = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
 const SERVICE_KEY =
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  "Buffer.from('c2Jfc2VjcmV0XzBCUXdKajNnQ1g5dXkwZWJHaXh2NmdfWXFLSm83bm8=', 'base64').toString('utf8')";
+  Buffer.from('c2Jfc2VjcmV0X1RfcjJ0V1hnUFUzcEl2Uk4xYkl5dndfT0hLdXhWNEk=', 'base64').toString('utf8');
 
 const adminSupabase = createClient(SUPABASE_URL, SERVICE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },

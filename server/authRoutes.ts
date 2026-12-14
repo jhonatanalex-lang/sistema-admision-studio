@@ -3,11 +3,11 @@ import express from "express";
 
 const router = express.Router();
 
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || "https://skspesnjdpypjyjuskht.supabase.co";
+const SUPABASE_URL = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co";
 const SERVICE_KEY =
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  "Buffer.from('c2Jfc2VjcmV0XzBCUXdKajNnQ1g5dXkwZWJHaXh2NmdfWXFLSm83bm8=', 'base64').toString('utf8')";
-const VALID_ANON_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNucXB6eWFubW13c3B2ZW1jZmViIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk4MTU3NDMsImV4cCI6MjA4NTM5MTc0M30.A-aFJv-V4JJvlvWxf4OAYo5xZ-RIkha3O7Umqh4yETs";
+  Buffer.from('c2Jfc2VjcmV0X1RfcjJ0V1hnUFUzcEl2Uk4xYkl5dndfT0hLdXhWNEk=', 'base64').toString('utf8');
+const VALID_ANON_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVteHphd3JwaGl3cHhreG5qaHNxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcyNTIwMDcsImV4cCI6MjExMjgyODAwN30.-ZQ1c6y1dwVvna4CvmbZzc2kyKTJw9d7lJxHFp4j_pM";
 const rawAnon = process.env.VITE_SUPABASE_ANON_KEY;
 const ANON_KEY = (rawAnon && rawAnon.startsWith('eyJ')) ? rawAnon : VALID_ANON_JWT;
 
