@@ -143,14 +143,37 @@ export const SimulacroCalificacionModal: React.FC<SimulacroCalificacionModalProp
     const fetchPadronAndCache = async () => {
       setLoadingPadron(true);
       try {
-        // Cargar postulantes de la BD
-        const { data, error } = await supabase
+        // Cargar TODOS los postulantes de la BD en lotes de 1000 (evita límite por defecto de Supabase)
+        const { count: totalPadronCount, error: countErr } = await supabase
           .from('simulacro_postulantes')
-          .select('*')
+          .select('*', { count: 'exact', head: true })
           .eq('simulacro_id', simulacro.id);
 
-        if (!error && data && data.length > 0 && isMounted) {
-          const normalized = data.map((p: any) => ({
+        let allPadronData: any[] = [];
+        if (!countErr && totalPadronCount && totalPadronCount > 0) {
+          const batchSize = 1000;
+          const totalPages = Math.ceil(totalPadronCount / batchSize);
+          const batchPromises = [];
+          for (let page = 0; page < totalPages; page++) {
+            batchPromises.push(
+              supabase
+                .from('simulacro_postulantes')
+                .select('*')
+                .eq('simulacro_id', simulacro.id)
+                .order('id', { ascending: true })
+                .range(page * batchSize, (page + 1) * batchSize - 1)
+            );
+          }
+          const batchResults = await Promise.all(batchPromises);
+          batchResults.forEach(res => {
+            if (!res.error && Array.isArray(res.data)) {
+              allPadronData.push(...res.data);
+            }
+          });
+        }
+
+        if (allPadronData.length > 0 && isMounted) {
+          const normalized = allPadronData.map((p: any) => ({
             ...p,
             nombres_apellidos: p.nombres_apellidos || [p.apellidos, p.nombres].filter(Boolean).join(' ') || 'SIN NOMBRE'
           }));
@@ -181,14 +204,39 @@ export const SimulacroCalificacionModal: React.FC<SimulacroCalificacionModalProp
           if (dbCalif.configuracion) setConfig(dbCalif.configuracion);
           if (dbCalif.archivo_nombre) setUploadedFileName(dbCalif.archivo_nombre);
 
-          // Obtener los resultados detallados fila por fila
-          const { data: dbResultados, error: errRes } = await supabase
+          // Obtener TODOS los resultados detallados en lotes de 1000 (evita límite por defecto de Supabase)
+          const { count: totalResCount, error: resCountErr } = await supabase
             .from('simulacro_resultados')
-            .select('*')
-            .eq('simulacro_id', simulacro.id)
-            .order('merito_general', { ascending: true, nullsFirst: false });
+            .select('*', { count: 'exact', head: true })
+            .eq('simulacro_id', simulacro.id);
 
-          if (Array.isArray(dbResultados) && dbResultados.length > 0 && isMounted) {
+          const dbResultados: any[] = [];
+          if (!resCountErr && totalResCount && totalResCount > 0) {
+            const batchSize = 1000;
+            const totalPages = Math.ceil(totalResCount / batchSize);
+            const resPromises = [];
+            for (let page = 0; page < totalPages; page++) {
+              resPromises.push(
+                supabase
+                  .from('simulacro_resultados')
+                  .select('*')
+                  .eq('simulacro_id', simulacro.id)
+                  .order('area', { ascending: true })
+                  .order('carrera', { ascending: true })
+                  .order('merito_general', { ascending: true, nullsFirst: false })
+                  .order('id', { ascending: true })
+                  .range(page * batchSize, (page + 1) * batchSize - 1)
+              );
+            }
+            const resBatches = await Promise.all(resPromises);
+            resBatches.forEach(res => {
+              if (!res.error && Array.isArray(res.data)) {
+                dbResultados.push(...res.data);
+              }
+            });
+          }
+
+          if (dbResultados.length > 0 && isMounted) {
             const mappedResultados: SimulacroResultadoItem[] = dbResultados.map((r: any, idx: number) => ({
               num: r.merito_general || (idx + 1),
               dni: r.dni,

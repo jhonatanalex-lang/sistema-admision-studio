@@ -1369,16 +1369,39 @@ async function startServer() {
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
-      const { data, error } = await supabase
+      // Paginar en lotes de 1000 para superar el límite por defecto de PostgREST/Supabase
+      const { count: totalCount, error: countErr } = await supabase
         .from('simulacro_postulantes')
-        .select('*')
-        .eq('simulacro_id', id)
-        .order('dni', { ascending: true });
+        .select('*', { count: 'exact', head: true })
+        .eq('simulacro_id', id);
 
-      if (error) throw error;
+      if (countErr) throw countErr;
+
+      const allData: any[] = [];
+      if (totalCount && totalCount > 0) {
+        const batchSize = 1000;
+        const totalPages = Math.ceil(totalCount / batchSize);
+        const promises = [];
+        for (let page = 0; page < totalPages; page++) {
+          promises.push(
+            supabase
+              .from('simulacro_postulantes')
+              .select('*')
+              .eq('simulacro_id', id)
+              .order('dni', { ascending: true })
+              .order('id', { ascending: true })
+              .range(page * batchSize, (page + 1) * batchSize - 1)
+          );
+        }
+        const results = await Promise.all(promises);
+        for (const r of results) {
+          if (r.error) throw r.error;
+          if (Array.isArray(r.data)) allData.push(...r.data);
+        }
+      }
 
       // Normalizar nombres_apellidos para compatibilidad total
-      const normalized = (data || []).map((p: any) => ({
+      const normalized = allData.map((p: any) => ({
         ...p,
         nombres_apellidos: p.nombres_apellidos || [p.apellidos, p.nombres].filter(Boolean).join(' ') || 'SIN NOMBRE'
       }));
