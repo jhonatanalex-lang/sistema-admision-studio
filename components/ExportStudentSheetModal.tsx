@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { IntegratedStudentData, ApplicantApplicationRecord } from './IntegratedStudentModal';
 import { fixCareerName, isApplicantAdmitted, normalizeProcessKey, getModalityAndSemesterFromPath } from '../pages/StudentLookup';
 import { getGatewayBaseUrl } from '../lib/fileGateway';
+import { supabase } from '../lib/supabaseClient';
 
 export interface ExportStudentSheetModalProps {
   data: IntegratedStudentData;
@@ -79,6 +80,49 @@ function resolveExamDate(proceso: string, rawRow?: any, adm?: any): string {
   return '—';
 }
 
+function convertIneiToReniecCode(rawCode?: string | null): string {
+  if (!rawCode) return '';
+  let clean = String(rawCode).trim();
+  if (clean.includes('.')) clean = clean.split('.')[0].trim();
+  if (!/^\d+$/.test(clean)) return clean;
+  const padded = clean.padStart(6, '0');
+  const dept = parseInt(padded.slice(0, 2), 10);
+  const rest = padded.slice(2);
+  let reniecDept = padded.slice(0, 2);
+  if (dept === 7) reniecDept = '24';
+  else if (dept >= 8 && dept <= 24) reniecDept = String(dept - 1).padStart(2, '0');
+  return reniecDept + rest;
+}
+
+function buildUbigeoLookupCandidates(rawCode?: string | null): string[] {
+  if (!rawCode) return [];
+  let clean = String(rawCode).trim();
+  if (clean.includes('.')) clean = clean.split('.')[0].trim();
+  if (!/^\d{4,6}$/.test(clean)) return [];
+  const padded = clean.padStart(6, '0');
+  const reniec = convertIneiToReniecCode(padded);
+  return Array.from(
+    new Set([
+      reniec,
+      reniec.replace(/^0+/, ''),
+      padded,
+      padded.replace(/^0+/, ''),
+      clean,
+    ].filter(Boolean))
+  );
+}
+
+function formatUbigeoDisplay(rawCode: string | undefined | null, ubMap: Record<string, string>): string {
+  if (!rawCode) return '—';
+  const s = String(rawCode).trim();
+  if (!s || s === '—') return '—';
+  if (!/^\d{4,6}$/.test(s)) return s.toUpperCase();
+  for (const cand of buildUbigeoLookupCandidates(s)) {
+    if (ubMap[cand]) return ubMap[cand];
+  }
+  return s;
+}
+
 export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = ({
   data,
   gatewayUrl,
@@ -90,6 +134,78 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
   const [includeAttachments, setIncludeAttachments] = useState<boolean>(true);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [ubigeoLabelMap, setUbigeoLabelMap] = useState<Record<string, string>>({});
+  const [resolvedSchoolInfo, setResolvedSchoolInfo] = useState<any>(data.schoolInfo || null);
+
+  // Resolve ubigeos (INEI/RENIEC) and missing school details from Supabase
+  useEffect(() => {
+    let cancelled = false;
+    setResolvedSchoolInfo(data.schoolInfo || null);
+
+    const rawUbigeos = new Set<string>();
+    if (data.birthPlace) rawUbigeos.add(data.birthPlace);
+    if (data.currentUbigeo) rawUbigeos.add(data.currentUbigeo);
+    data.admissions.forEach((a) => {
+      if (a.ubigeo) rawUbigeos.add(String(a.ubigeo));
+    });
+    data.applications.forEach((app) => {
+      const r = app.rawRow || {};
+      const u1 = r.LugarNacimiento || r.ubigeo_nacimiento;
+      const u2 = r.Ubigeo_Domicilio_Actual || r.ubigeo_domicilio || r.Ubigeo;
+      if (u1) rawUbigeos.add(String(u1));
+      if (u2) rawUbigeos.add(String(u2));
+    });
+
+    const queryCodes = Array.from(
+      new Set(Array.from(rawUbigeos).flatMap((u) => buildUbigeoLookupCandidates(u)))
+    );
+
+    if (queryCodes.length > 0) {
+      supabase
+        .from('ubigeos')
+        .select('ubigeo, distrito, provincia, departamento')
+        .in('ubigeo', queryCodes)
+        .then(({ data: rows }) => {
+          if (!cancelled && rows && rows.length > 0) {
+            const nextMap: Record<string, string> = {};
+            rows.forEach((u: any) => {
+              const code = String(u.ubigeo || '').trim();
+              const label = [u.distrito, u.provincia, u.departamento]
+                .map((p: any) => String(p || '').trim())
+                .filter(Boolean)
+                .join(' / ')
+                .toUpperCase();
+              if (code && label) {
+                nextMap[code] = label;
+                if (code.length === 5) nextMap['0' + code] = label;
+                if (code.length === 6 && code.startsWith('0')) nextMap[code.slice(1)] = label;
+              }
+            });
+            setUbigeoLabelMap(nextMap);
+          }
+        });
+    }
+
+    if ((!data.schoolInfo || !data.schoolInfo.tipo_gestion) && data.schoolCode) {
+      const rawCode = String(data.schoolCode).trim();
+      const unpadded = rawCode.replace(/^0+/, '');
+      const padded7 = rawCode.padStart(7, '0');
+      supabase
+        .from('colegios')
+        .select('*')
+        .or(`codigo_modular.eq.${rawCode},codigo_modular.eq.${unpadded},codigo_modular.eq.${padded7}`)
+        .limit(1)
+        .then(({ data: cols }) => {
+          if (!cancelled && cols && cols.length > 0) {
+            setResolvedSchoolInfo(cols[0]);
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [data]);
 
   // Extract all exams from admissions and applications
   const availableExams = useMemo<ExamItem[]>(() => {
@@ -115,7 +231,12 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
         return admKey && folderKey === admKey;
       });
       if (docsForAdm.length === 0) {
+        const [, admType] = admKey.split('_');
         docsForAdm = data.documents.filter(d => {
+          const folderInfo = getModalityAndSemesterFromPath(d.path || d.relativePath || '');
+          const folderKey = normalizeProcessKey(folderInfo.label || d.concursoLabel || '', folderInfo.semester || '', folderInfo.year || '');
+          const [, fType] = folderKey.split('_');
+          if (admType && fType && admType !== fType) return false;
           const p = (d.path || d.relativePath || '').toUpperCase();
           return (adm.ANIO && p.includes(adm.ANIO)) || (adm.SEMESTRE && p.includes(`-${adm.SEMESTRE}`)) || p.includes('INGRESO');
         });
@@ -169,7 +290,12 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
         return appKey && folderKey === appKey;
       });
       if (docsForApp.length === 0) {
+        const [, appType] = appKey.split('_');
         docsForApp = data.documents.filter(d => {
+          const folderInfo = getModalityAndSemesterFromPath(d.path || d.relativePath || '');
+          const folderKey = normalizeProcessKey(folderInfo.label || d.concursoLabel || '', folderInfo.semester || '', folderInfo.year || '');
+          const [, fType] = folderKey.split('_');
+          if (appType && fType && appType !== fType) return false;
           const p = (d.path || d.relativePath || '').toUpperCase();
           const procClean = proceso.replace(/CONCURSO DE ADMISIÓN\s*/i, '').trim();
           return p.includes(procClean) || (app.rawRow?._anio && p.includes(app.rawRow._anio)) || (app.rawRow?.anio && p.includes(app.rawRow.anio));
@@ -233,19 +359,48 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
     const baseUrl = gatewayUrl || getGatewayBaseUrl() || 'http://localhost:5000';
     const chosenExam = availableExams.find(e => e.id === selectedExamId) || availableExams[0];
 
+    const rawBirthUbigeo =
+      data.birthPlace ||
+      data.applications.find((a) => a.rawRow?.LugarNacimiento || a.rawRow?.ubigeo_nacimiento)?.rawRow?.LugarNacimiento ||
+      data.applications.find((a) => a.rawRow?.ubigeo_nacimiento)?.rawRow?.ubigeo_nacimiento ||
+      '';
+    const rawDomUbigeo =
+      data.currentUbigeo ||
+      data.admissions.find((a) => a.ubigeo)?.ubigeo ||
+      data.applications.find((a) => a.rawRow?.Ubigeo_Domicilio_Actual || a.rawRow?.ubigeo_domicilio || a.rawRow?.Ubigeo)?.rawRow?.Ubigeo_Domicilio_Actual ||
+      '';
+
+    const lugarNacText = formatUbigeoDisplay(rawBirthUbigeo, ubigeoLabelMap);
+    const distritoDomText = formatUbigeoDisplay(rawDomUbigeo, ubigeoLabelMap);
+
+    const rawPromedio =
+      data.admissions.find((a) => a.promedio_colegio && Number(a.promedio_colegio) > 0)?.promedio_colegio ||
+      data.applications
+        .map((a) => a.rawRow?.PromedioColegio ?? a.rawRow?.promedio_colegio ?? a.rawRow?.POND_COLEGIO)
+        .find((v) => v !== undefined && v !== null && String(v).trim() !== '' && Number(String(v).replace(',', '.')) > 0) ||
+      '';
+
+    const activeSchool = resolvedSchoolInfo || data.schoolInfo;
+    const gestionColegioText = activeSchool?.tipo_gestion || activeSchool?.dependencia || '—';
+
     const payload: any = {
       dni: data.dni,
       nombre: data.fullName,
       fecha_nac: data.birthDate || '—',
       sexo: data.gender || '—',
-      ubigeo_nac: data.birthPlace || data.currentUbigeo || '—',
+      discapacidad: data.disability || 'Ninguna',
+      lugar_nac: lugarNacText,
+      ubigeo_nac: lugarNacText,
+      distrito_dom: distritoDomText,
       nacionalidad: data.nationality || 'PERUANA',
       telefono: data.phone || '—',
       email: data.email || '—',
       direccion: data.address || '—',
-      colegio: data.schoolInfo?.nombre_ie || data.schoolName || '—',
-      gestion_col: data.schoolInfo?.tipo_gestion || '—',
-      cod_modular: data.schoolCode || '—',
+      colegio: activeSchool?.nombre_ie || data.schoolName || '—',
+      gestion_colegio: gestionColegioText,
+      gestion_col: gestionColegioText,
+      cod_modular: data.schoolCode || activeSchool?.codigo_modular || '—',
+      promedio: rawPromedio ? String(rawPromedio) : '—',
       mode: exportMode,
       includeAttachments: includeAttachments,
       selectedExam: chosenExam ? {
@@ -258,9 +413,9 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
         puesto: chosenExam.puesto || '—',
         nota: chosenExam.nota || '0.00',
         condicion: chosenExam.condicion || '—',
-        foto_rel: chosenExam.foto_rel || latestAttachments.foto,
-        dni_rel: chosenExam.dni_rel || latestAttachments.dni,
-        cert_rel: chosenExam.cert_rel || latestAttachments.cert
+        foto_rel: chosenExam.foto_rel || (chosenExam.hasDocuments ? undefined : latestAttachments.foto),
+        dni_rel: chosenExam.dni_rel || (chosenExam.hasDocuments ? undefined : latestAttachments.dni),
+        cert_rel: chosenExam.cert_rel || (chosenExam.hasDocuments ? undefined : latestAttachments.cert)
       } : undefined,
       allExams: availableExams.map(ex => ({
         proceso: ex.proceso,
