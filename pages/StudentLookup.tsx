@@ -2067,14 +2067,29 @@ export const StudentLookup: React.FC<{ user: User; notify?: (message: string, ty
 
           // Buscar documentos en disco H:\ asociados a este ingreso
           const groupedDocs = getGroupedDocuments(selectedProfile.documents);
+          const normalizedAdmSem = admSem.includes('-II') || admSem === 'II' ? 'II' : 'I';
           Object.entries(groupedDocs).forEach(([folderLabel, docs]) => {
               const folderKey = normalizeProcessKey(folderLabel, '', admAnio);
-              if (folderKey === pKey || (admAnio && folderLabel.includes(admAnio) && (admSem === 'I' ? !folderLabel.includes('-II') : folderLabel.includes('-II')))) {
+              if (folderKey === pKey) {
                   matchedFolder = folderLabel;
                   matchedDocCount = docs.length;
                   matchedFolderLabels.add(folderLabel);
               }
           });
+          if (!matchedFolder) {
+              Object.entries(groupedDocs).forEach(([folderLabel, docs]) => {
+                  if (matchedFolderLabels.has(folderLabel)) return;
+                  const folderKey = normalizeProcessKey(folderLabel, '', admAnio);
+                  const [, pType] = pKey.split('_');
+                  const [, fType] = folderKey.split('_');
+                  const sameType = pType === fType;
+                  if (sameType && admAnio && folderLabel.includes(admAnio) && (normalizedAdmSem === 'I' ? !folderLabel.includes('-II') : folderLabel.includes('-II'))) {
+                      matchedFolder = folderLabel;
+                      matchedDocCount = docs.length;
+                      matchedFolderLabels.add(folderLabel);
+                  }
+              });
+          }
 
           items.push({
               id: `ingreso-${adm.id || idx}`,
@@ -2187,12 +2202,25 @@ export const StudentLookup: React.FC<{ user: User; notify?: (message: string, ty
           const groupedDocs = getGroupedDocuments(selectedProfile.documents);
           Object.entries(groupedDocs).forEach(([folderLabel, docs]) => {
               const folderKey = normalizeProcessKey(folderLabel, '', extractedAnio);
-              if (folderKey === prKey || (extractedAnio && folderLabel.includes(extractedAnio) && (extractedSem === 'I' ? !folderLabel.includes('-II') : folderLabel.includes('-II')))) {
+              if (folderKey === prKey) {
                   matchedFolder = folderLabel;
                   matchedDocCount = docs.length;
                   matchedFolderLabels.add(folderLabel);
               }
           });
+          if (!matchedFolder) {
+              Object.entries(groupedDocs).forEach(([folderLabel, docs]) => {
+                  if (matchedFolderLabels.has(folderLabel)) return;
+                  const folderKey = normalizeProcessKey(folderLabel, '', extractedAnio);
+                  const [, prType] = prKey.split('_');
+                  const [, fType] = folderKey.split('_');
+                  if (prType === fType && extractedAnio && folderLabel.includes(extractedAnio) && (extractedSem === 'I' ? !folderLabel.includes('-II') : folderLabel.includes('-II'))) {
+                      matchedFolder = folderLabel;
+                      matchedDocCount = docs.length;
+                      matchedFolderLabels.add(folderLabel);
+                  }
+              });
+          }
 
           items.push({
               id: `postulacion-app-${app.id || idx}`,
@@ -2349,7 +2377,7 @@ export const StudentLookup: React.FC<{ user: User; notify?: (message: string, ty
         ))}
       </datalist>
       <datalist id="official-semestres-list">
-        {['2026-I', '2026-II', '2025-I', '2025-II', '2024-I', '2024-II', '2023-I', '2023-II', '2022-I', '2022-II', 'I', 'II'].map((sem, idx) => (
+        {['2027-I', '2027-II', '2026-I', '2026-II', '2025-I', '2025-II', '2024-I', '2024-II', '2023-I', '2023-II', '2022-I', '2022-II', 'I', 'II'].map((sem, idx) => (
           <option key={idx} value={sem} />
         ))}
       </datalist>

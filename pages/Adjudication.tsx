@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { supabase } from "../lib/supabaseClient";
 import { getPreRevisiones } from "../src/services/preRevisionService";
 import {
@@ -54,6 +55,106 @@ const ESCUELAS_POR_AREA = {
     "Educación",
     "Filosofía",
   ],
+};
+
+const WITHDRAWN_OBSERVATION = "No adjudica / Se retiró";
+
+const isWithdrawnFromAdjudication = (s?: Pick<AdjudicationRanking, "observacion" | "escuela_adjudicada"> | null): boolean => {
+  if (!s || s.escuela_adjudicada) return false;
+  const obs = String(s.observacion || "").toUpperCase();
+  return (
+    obs.includes("NO ADJUDICA") ||
+    obs.includes("SE RETIRO") ||
+    obs.includes("SE RETIRÓ") ||
+    obs.includes("RENUNCI")
+  );
+};
+
+const normalizeSearchText = (s?: string | null): string =>
+  s
+    ? s
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toUpperCase()
+        .trim()
+    : "";
+
+const normalizeProcessName = (s?: string | null): string =>
+  s
+    ? s
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[\s_-]+/g, " ")
+        .trim()
+    : "";
+
+const isPreRevisionAdmittedCondition = (
+  cond?: string | null,
+  career?: string | null,
+  hasObsColumn: boolean = true
+): boolean => {
+  const val = String(cond || "").trim().toUpperCase();
+  if (
+    val.includes("NO INGRESA") ||
+    val.includes("NO INGRESANTE") ||
+    val.includes("NO INGRESO") ||
+    val.includes("NO ADMITIDO") ||
+    val.includes("NO_INGRESA") ||
+    val.includes("NSP") ||
+    val.includes("NO SE PRESENTO") ||
+    val.includes("NO SE PRESENTÓ")
+  ) {
+    return false;
+  }
+  if (
+    val.includes("INGRESA") ||
+    val.includes("INGRESO") ||
+    val.includes("ADMITIDO") ||
+    val === "SI" ||
+    val.includes("INGRESANTE")
+  ) {
+    return true;
+  }
+  if (!val && career && !hasObsColumn) {
+    return true;
+  }
+  return false;
+};
+
+const playAttendanceBeep = (kind: "success" | "info" | "alert") => {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const playTone = (freq: number, startOffset: number, duration: number, type: OscillatorType = "sine") => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + startOffset);
+      osc.stop(ctx.currentTime + startOffset + duration);
+    };
+
+    if (kind === "success") {
+      playTone(880, 0, 0.11, "sine");
+      playTone(1174.66, 0.12, 0.16, "sine");
+    } else if (kind === "info") {
+      playTone(659.25, 0, 0.14, "triangle");
+    } else {
+      playTone(310, 0, 0.16, "sawtooth");
+      playTone(230, 0.18, 0.24, "sawtooth");
+    }
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 600);
+  } catch {
+    // Ignore audio context restrictions
+  }
 };
 
 interface GroupedProcesses {
@@ -239,14 +340,73 @@ export default function Adjudication() {
 
   // Attendance scanner state
   const [scannedDni, setScannedDni] = useState("");
+  const [isCheckingAttendance, setIsCheckingAttendance] = useState(false);
+  const attendanceInputRef = useRef<HTMLInputElement | null>(null);
+  const isProcessingAttendanceRef = useRef(false);
+  const attendanceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [attendanceMessage, setAttendanceMessage] = useState<{
     text: string;
-    type: "success" | "error" | "info";
+    subtitle?: string;
+    type: "success" | "error" | "info" | "warning";
+    inRanking?: boolean;
+    rankingInfo?: {
+      nombre: string;
+      dni: string;
+      area: string;
+      orden_merito: number;
+      nota: number;
+      escuela_adjudicada?: string | null;
+    };
+    preRevisionAdmitted?: {
+      nombre: string;
+      dni: string;
+      carrera: string;
+      condicion: string;
+      modalidadNombre: string;
+      nota?: string;
+      orden_merito?: string;
+    };
+    preRevisionRecord?: {
+      nombre: string;
+      condicion: string;
+      modalidadNombre: string;
+    };
     warnings?: {
       partRecord?: any;
       resRecord?: any;
       renRecord?: any;
     };
+  } | null>(null);
+  const [recentScans, setRecentScans] = useState<
+    Array<{
+      id: string;
+      time: string;
+      dni: string;
+      nombre: string;
+      badge: string;
+      tone: "success" | "info" | "warning" | "error";
+      detail: string;
+    }>
+  >([]);
+  const preRevisionCacheRef = useRef<{
+    processName: string;
+    modalidadId: string | null;
+    modalidadNombre: string | null;
+    usePostulacionesTable: boolean;
+    escuelasMap: Record<string, string>;
+    byDni: Map<
+      string,
+      {
+        dni: string;
+        nombre: string;
+        carrera: string;
+        condicion: string;
+        isAdmitted: boolean;
+        nota?: string;
+        orden_merito?: string;
+        modalidadNombre: string;
+      }
+    >;
   } | null>(null);
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
 
@@ -278,10 +438,21 @@ export default function Adjudication() {
   // Ceremony MC states & refs
   const [isMaximized, setIsMaximized] = useState(false);
   const [selectedRankIndex, setSelectedRankIndex] = useState<number>(0);
+  const [mcSearch, setMcSearch] = useState("");
+  const mcSearchInputRef = useRef<HTMLInputElement | null>(null);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
   const selectRef = useRef<HTMLSelectElement | null>(null);
   const [schoolSearch, setSchoolSearch] = useState("");
   const schoolSearchRef = useRef<HTMLInputElement | null>(null);
+
+  // Independent Withdraw / Quick Lookup Modal (never alters selectedRankIndex)
+  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
+  const [withdrawSearch, setWithdrawSearch] = useState("");
+  const [withdrawBusyId, setWithdrawBusyId] = useState<string | null>(null);
+  const [withdrawFeedback, setWithdrawFeedback] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
+  const [withdrawPool, setWithdrawPool] = useState<AdjudicationRanking[]>([]);
+  const [withdrawLoadingPool, setWithdrawLoadingPool] = useState(false);
+  const withdrawInputRef = useRef<HTMLInputElement | null>(null);
 
   const [crossRefs, setCrossRefs] = useState<{
     participantes: Record<string, any>;
@@ -375,14 +546,36 @@ export default function Adjudication() {
     }
   }, [ranking]);
 
-  // Reset selected rank index when area or process changes
+  // Reset selected rank index & MC search when area or process changes
   useEffect(() => {
+    setMcSearch("");
     if (ranking.length > 0) {
       setSelectedRankIndex(0);
     } else {
       setSelectedRankIndex(-1);
     }
   }, [selectedArea, activeProcessName]);
+
+  useEffect(() => {
+    if (!isMaximized) {
+      setMcSearch("");
+    }
+  }, [isMaximized]);
+
+  // Reset pre-revision cache and focus barcode input when entering attendance tab
+  useEffect(() => {
+    preRevisionCacheRef.current = null;
+    setRecentScans([]);
+    setAttendanceMessage(null);
+  }, [activeProcessName]);
+
+  useEffect(() => {
+    if (activeTab === "attendance") {
+      setTimeout(() => {
+        attendanceInputRef.current?.focus();
+      }, 150);
+    }
+  }, [activeTab]);
 
   // Smooth scroll selected student card into view
   useEffect(() => {
@@ -408,9 +601,111 @@ export default function Adjudication() {
     }
   }, [showModal]);
 
+  // Focus withdraw modal input & load all areas of current process when opened
+  useEffect(() => {
+    if (!showWithdrawModal) return;
+    setWithdrawSearch("");
+    setWithdrawFeedback(null);
+    setWithdrawPool(ranking);
+    setTimeout(() => {
+      withdrawInputRef.current?.focus();
+    }, 80);
+
+    if (activeProcessName) {
+      let cancelled = false;
+      setWithdrawLoadingPool(true);
+      (async () => {
+        try {
+          const { data, error } = await supabase
+            .from("adjudicacion_ranking")
+            .select("*")
+            .eq("modalidad", activeProcessName)
+            .order("orden_merito", { ascending: true });
+          if (!cancelled && !error && data && data.length > 0) {
+            setWithdrawPool(data);
+          }
+        } finally {
+          if (!cancelled) setWithdrawLoadingPool(false);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [showWithdrawModal, activeProcessName]);
+
+  const handleSetStudentWithdrawal = async (
+    student: AdjudicationRanking,
+    markWithdrawn: boolean
+  ) => {
+    if (isAlreadyMigrated) {
+      setWithdrawFeedback({
+        text: "No se puede modificar un proceso ya finalizado y migrado.",
+        type: "error",
+      });
+      return;
+    }
+    if (student.escuela_adjudicada) {
+      setWithdrawFeedback({
+        text: `${student.nombre} ya adjudicó ${student.escuela_adjudicada}. Primero debe anular su vacante adjudicada.`,
+        type: "error",
+      });
+      return;
+    }
+
+    setWithdrawBusyId(student.id);
+    setWithdrawFeedback(null);
+    try {
+      const patch = markWithdrawn
+        ? { estado_asistencia: false, observacion: WITHDRAWN_OBSERVATION }
+        : { estado_asistencia: true, observacion: null };
+
+      const { error } = await supabase
+        .from("adjudicacion_ranking")
+        .update(patch)
+        .eq("id", student.id);
+
+      if (error) throw error;
+
+      // Update both pools WITHOUT changing selectedRankIndex
+      setRanking((prev) =>
+        prev.map((r) => (r.id === student.id ? { ...r, ...patch } : r))
+      );
+      setWithdrawPool((prev) =>
+        prev.map((r) => (r.id === student.id ? { ...r, ...patch } : r))
+      );
+
+      setWithdrawFeedback({
+        text: markWithdrawn
+          ? `✅ ${student.nombre} (Mérito N° ${student.orden_merito}) marcado como "${WITHDRAWN_OBSERVATION}". Tu turno actual en pantalla no cambió.`
+          : `✅ Asistencia restaurada para ${student.nombre} (Mérito N° ${student.orden_merito}).`,
+        type: "success",
+      });
+      fetchData(true);
+    } catch (err: any) {
+      setWithdrawFeedback({
+        text: "Error al actualizar estado: " + (err?.message || "desconocido"),
+        type: "error",
+      });
+    } finally {
+      setWithdrawBusyId(null);
+      setTimeout(() => {
+        withdrawInputRef.current?.focus();
+      }, 60);
+    }
+  };
+
   // General keyboard listener for master of ceremonies
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (showWithdrawModal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setShowWithdrawModal(false);
+        }
+        return;
+      }
+
       // Avoid intercepting events when inside input/form
       const target = e.target as HTMLElement;
       if (
@@ -436,7 +731,23 @@ export default function Adjudication() {
       }
 
       // If other modals are open, do not intercept keys
-      if (showCsvModal || showConfigVacancies) {
+      if (showCsvModal || showConfigVacancies || showPizarraModal || showMigrateModal) {
+        return;
+      }
+
+      if (currentView !== "detail" || (activeTab !== "adjudication" && !isMaximized)) {
+        return;
+      }
+
+      if (e.key === "F4") {
+        e.preventDefault();
+        setShowWithdrawModal(true);
+        return;
+      }
+
+      if (isMaximized && (e.key === "/" || (e.ctrlKey && e.key.toLowerCase() === "f"))) {
+        e.preventDefault();
+        mcSearchInputRef.current?.focus();
         return;
       }
 
@@ -472,7 +783,13 @@ export default function Adjudication() {
     selectedSchool,
     showCsvModal,
     showConfigVacancies,
+    showPizarraModal,
+    showMigrateModal,
+    showWithdrawModal,
     activeProcessName,
+    isMaximized,
+    currentView,
+    activeTab,
   ]);
 
   const fetchProcesos = async () => {
@@ -707,17 +1024,54 @@ export default function Adjudication() {
   const onScanFailure = () => {};
 
   const notifyAttendance = (
-    text: string,
-    type: "success" | "error" | "info",
-    warnings?: {
-      partRecord?: any;
-      resRecord?: any;
-      renRecord?: any;
-    },
+    payload: {
+      text: string;
+      subtitle?: string;
+      type: "success" | "error" | "info" | "warning";
+      inRanking?: boolean;
+      rankingInfo?: {
+        nombre: string;
+        dni: string;
+        area: string;
+        orden_merito: number;
+        nota: number;
+        escuela_adjudicada?: string | null;
+      };
+      preRevisionAdmitted?: {
+        nombre: string;
+        dni: string;
+        carrera: string;
+        condicion: string;
+        modalidadNombre: string;
+        nota?: string;
+        orden_merito?: string;
+      };
+      preRevisionRecord?: {
+        nombre: string;
+        condicion: string;
+        modalidadNombre: string;
+      };
+      warnings?: {
+        partRecord?: any;
+        resRecord?: any;
+        renRecord?: any;
+      };
+    }
   ) => {
-    setAttendanceMessage({ text, type, warnings });
-    const delay = warnings && (warnings.partRecord || warnings.resRecord || warnings.renRecord) ? 10000 : 4000;
-    setTimeout(() => setAttendanceMessage(null), delay);
+    setAttendanceMessage(payload);
+    if (attendanceTimeoutRef.current) {
+      clearTimeout(attendanceTimeoutRef.current);
+    }
+    const hasRichDetails = Boolean(
+      payload.preRevisionAdmitted ||
+        payload.warnings?.partRecord ||
+        payload.warnings?.resRecord ||
+        payload.warnings?.renRecord
+    );
+    const delay = hasRichDetails ? 15000 : 7000;
+    attendanceTimeoutRef.current = setTimeout(() => {
+      setAttendanceMessage(null);
+    }, delay);
   };
 
   const loadConfigVacancies = async (areaToLoad: string) => {
@@ -1204,8 +1558,246 @@ export default function Adjudication() {
     }
   };
 
-  const handleRegisterAttendance = async (dni: string) => {
-    if (!dni || dni.trim() === "") return;
+  const ensurePreRevisionCacheForProcess = async (processName: string) => {
+    if (!processName) return null;
+    if (preRevisionCacheRef.current?.processName === processName) {
+      return preRevisionCacheRef.current;
+    }
+
+    let modsList = allModalidadesDb;
+    if (!modsList || modsList.length === 0) {
+      const { data } = await supabase
+        .from("cv_modalidades")
+        .select("id, nombre, cuadro_id, semestre, cv_cuadros_anuales(anio, estado)");
+      modsList = data || [];
+    }
+
+    const { data: schoolsData } = await supabase
+      .from("cv_escuelas")
+      .select("nombre, codigo_carrera");
+    const escuelasMap: Record<string, string> = {};
+    (schoolsData || []).forEach((s: any) => {
+      if (s.codigo_carrera) escuelasMap[String(s.codigo_carrera).trim()] = s.nombre;
+    });
+
+    const yearMatch = processName.match(/\b(20\d{2})\b/);
+    const targetYear = yearMatch ? yearMatch[1] : null;
+    const targetNorm = normalizeProcessName(processName);
+    const targetWithoutYear = normalizeProcessName(processName.replace(/\b20\d{2}\b/g, ""));
+
+    let candidates = (modsList || []).filter((m: any) => {
+      const mNorm = normalizeProcessName(m.nombre);
+      return mNorm === targetNorm || (targetWithoutYear && mNorm === targetWithoutYear);
+    });
+    if (candidates.length === 0) {
+      candidates = (modsList || []).filter((m: any) => {
+        const mNorm = normalizeProcessName(m.nombre);
+        if (!mNorm) return false;
+        return (
+          mNorm.includes(targetNorm) ||
+          targetNorm.includes(mNorm) ||
+          (targetWithoutYear && (mNorm.includes(targetWithoutYear) || targetWithoutYear.includes(mNorm)))
+        );
+      });
+    }
+
+    candidates.sort((a: any, b: any) => {
+      if (targetYear) {
+        const aYrMatch =
+          String(a.cv_cuadros_anuales?.anio || "") === targetYear ||
+          String(a.semestre || "").includes(targetYear)
+            ? 1
+            : 0;
+        const bYrMatch =
+          String(b.cv_cuadros_anuales?.anio || "") === targetYear ||
+          String(b.semestre || "").includes(targetYear)
+            ? 1
+            : 0;
+        if (aYrMatch !== bYrMatch) return bYrMatch - aYrMatch;
+      }
+      const aActive = activeModalidadIds.has(a.id) ? 1 : 0;
+      const bActive = activeModalidadIds.has(b.id) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return String(b.semestre || "").localeCompare(String(a.semestre || ""), undefined, { numeric: true });
+    });
+
+    const matchedModality = candidates[0] || null;
+    let usePostulacionesTable = false;
+    const byDni = new Map<
+      string,
+      {
+        dni: string;
+        nombre: string;
+        carrera: string;
+        condicion: string;
+        isAdmitted: boolean;
+        nota?: string;
+        orden_merito?: string;
+        modalidadNombre: string;
+      }
+    >();
+
+    if (matchedModality) {
+      const { count: postCount } = await supabase
+        .from("postulaciones")
+        .select("id", { count: "exact", head: true })
+        .eq("modalidad_id", matchedModality.id);
+
+      if (postCount && postCount > 0) {
+        usePostulacionesTable = true;
+      } else {
+        // Fallback: load pre_revision_archivos once for this modality
+        const { data: preFile } = await supabase
+          .from("pre_revision_archivos")
+          .select("id, csv_data")
+          .eq("modalidad_id", matchedModality.id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        let csvRows: any[] = [];
+        if (preFile?.csv_data) {
+          let raw = preFile.csv_data;
+          if (typeof raw === "string") {
+            try { raw = JSON.parse(raw); } catch { raw = []; }
+          }
+          csvRows = Array.isArray(raw) ? raw : (raw?.postulantes || raw?.data || raw?.rows || []);
+        }
+
+        const getVal = (row: any, keys: string[]): string => {
+          if (!row) return "";
+          for (const k of keys) {
+            if (row[k] !== undefined && row[k] !== null) return String(row[k]).trim();
+          }
+          return "";
+        };
+
+        for (const row of csvRows) {
+          const rawDni = getVal(row, ["NroDocumento", "nroDocumento", "NRODOCUMENTO", "DNI", "dni", "Documento", "documento", "alumno", "ALUMNO", "CODPOSTULANTE", "codpostulante"]);
+          const cleanRowDni = rawDni.replace(/\D/g, "") || rawDni;
+          if (!cleanRowDni) continue;
+          const paddedDni = cleanRowDni.length < 8 && /^\d+$/.test(cleanRowDni) ? cleanRowDni.padStart(8, "0") : cleanRowDni;
+          const nombre = getVal(row, ["nombre", "Nombre", "NOMBRE", "postulante", "POSTULANTE", "nombres", "Nombres", "NOMBRES", "ApeNom", "apenom"]);
+          const cond = getVal(row, ["OBSERVACION", "Observacion", "observacion", "OBSERVACIONES", "observaciones", "ESTADO", "estado", "resultado", "RESULTADO", "CONDICION", "condicion"]);
+          const rawCode = getVal(row, ["codigo_carrera", "COD_CARRERA", "CarreraIngreso", "carreraIngreso", "CARRERA_INGRESO", "carrera_ingreso", "Escuela1", "escuela1", "ESCUELA1", "carrera", "Carrera", "CARRERA"]);
+          const carrera = getVal(row, ["carrera_nombre", "CarreraIngreso", "carreraIngreso", "Carrera 1", "Carrera1", "CARRERA", "Carrera", "carrera"]) || escuelasMap[rawCode] || rawCode || "";
+          const rowKeysLower = Object.keys(row || {}).map((k) => k.toLowerCase().replace(/[\s_-]/g, ""));
+          const hasObsCol = rowKeysLower.some((k) => k.includes("observa") || k.includes("estado") || k.includes("result") || k.includes("condic"));
+          const isAdmitted = isPreRevisionAdmittedCondition(cond, carrera, hasObsCol) || row?.es_ingresante === true || row?.admitido === true;
+          const nota = getVal(row, ["Nota", "nota", "NOTA", "Puntaje", "puntaje", "PUNTAJE"]);
+          const orden_merito = getVal(row, ["POS", "Pos", "pos", "posicion", "Posicion", "puesto", "Puesto", "OMERITO", "omerito", "orden_merito"]);
+
+          const entry = {
+            dni: paddedDni,
+            nombre: nombre || "POSTULANTE",
+            carrera: escuelasMap[carrera] || carrera || "Carrera asignada",
+            condicion: cond || (isAdmitted ? "INGRESANTE" : "NO INGRESA"),
+            isAdmitted,
+            nota,
+            orden_merito,
+            modalidadNombre: matchedModality.nombre,
+          };
+          const prev = byDni.get(paddedDni);
+          if (!prev || (!prev.isAdmitted && entry.isAdmitted)) {
+            byDni.set(paddedDni, entry);
+          }
+        }
+      }
+    }
+
+    const cacheObj = {
+      processName,
+      modalidadId: matchedModality?.id || null,
+      modalidadNombre: matchedModality?.nombre || processName,
+      usePostulacionesTable,
+      escuelasMap,
+      byDni,
+    };
+    preRevisionCacheRef.current = cacheObj;
+    return cacheObj;
+  };
+
+  const lookupPreRevisionForActiveProcess = async (dniCandidates: string[]) => {
+    const cache = await ensurePreRevisionCacheForProcess(activeProcessName);
+    if (!cache || !cache.modalidadId) return null;
+
+    if (cache.usePostulacionesTable) {
+      const { data: postRows, error: postErr } = await supabase
+        .from("postulaciones")
+        .select("dni, nombres, carrera_codigo, carrera_nombre, condicion, nota, orden_merito, modalidad_nombre")
+        .eq("modalidad_id", cache.modalidadId)
+        .in("dni", dniCandidates);
+
+      if (!postErr && postRows && postRows.length > 0) {
+        const mapped = postRows.map((row: any) => {
+          const careerResolved =
+            row.carrera_nombre ||
+            (row.carrera_codigo ? cache.escuelasMap[String(row.carrera_codigo).trim()] : "") ||
+            row.carrera_codigo ||
+            "Carrera asignada";
+          const isAdmitted = isPreRevisionAdmittedCondition(row.condicion, careerResolved, true);
+          return {
+            dni: String(row.dni || "").trim(),
+            nombre: row.nombres || "POSTULANTE",
+            carrera: careerResolved,
+            condicion: row.condicion || (isAdmitted ? "INGRESANTE" : "NO INGRESA"),
+            isAdmitted,
+            nota: row.nota !== null && row.nota !== undefined ? String(row.nota) : undefined,
+            orden_merito: row.orden_merito !== null && row.orden_merito !== undefined ? String(row.orden_merito) : undefined,
+            modalidadNombre: row.modalidad_nombre || cache.modalidadNombre || activeProcessName,
+          };
+        });
+        return mapped.find((m) => m.isAdmitted) || mapped[0];
+      }
+      return null;
+    }
+
+    for (const candidate of dniCandidates) {
+      const hit = cache.byDni.get(candidate);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const pushRecentScan = (entry: {
+    dni: string;
+    nombre: string;
+    badge: string;
+    tone: "success" | "info" | "warning" | "error";
+    detail: string;
+  }) => {
+    const time = new Date().toLocaleTimeString("es-PE", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    setRecentScans((prev) => [
+      { id: `${Date.now()}-${Math.random()}`, time, ...entry },
+      ...prev.slice(0, 7),
+    ]);
+  };
+
+  const handleRegisterAttendance = async (rawDni: string) => {
+    const rawTrimmed = String(rawDni || "").trim();
+    if (!rawTrimmed || isProcessingAttendanceRef.current) return;
+
+    const digitMatch = rawTrimmed.replace(/\s+/g, "").match(/\d{8,}/);
+    const cleanDni = digitMatch ? digitMatch[0] : rawTrimmed.replace(/\s+/g, "");
+    const dniCandidates = Array.from(
+      new Set([
+        cleanDni,
+        ...(cleanDni.length > 0 && cleanDni.length < 8 && /^\d+$/.test(cleanDni)
+          ? [cleanDni.padStart(8, "0")]
+          : []),
+        ...(cleanDni.length === 8 && /^0+/.test(cleanDni)
+          ? [cleanDni.replace(/^0+/, "")]
+          : []),
+      ])
+    );
+
+    isProcessingAttendanceRef.current = true;
+    setIsCheckingAttendance(true);
+    setScannedDni("");
 
     if (scannerRef.current) {
       try {
@@ -1216,35 +1808,42 @@ export default function Adjudication() {
     }
 
     try {
-      const { data, error } = await supabase
+      // 1. Buscar en el ranking de adjudicación EXCLUSIVAMENTE de esta modalidad/proceso
+      const exactRankQuery = supabase
         .from("adjudicacion_ranking")
         .select("*")
-        .eq("dni", dni)
-        .single();
+        .eq("modalidad", activeProcessName)
+        .in("dni", dniCandidates);
 
-      if (error) {
-        if (error.code === "PGRST116") {
-          notifyAttendance(
-            `DNI ${dni} no encontrado en el ranking de adjudicación.`,
-            "error",
-          );
-        } else {
-          throw error;
+      const [rankExactRes, preRevMatch, resPart, resReservas, resRenuncias] = await Promise.all([
+        exactRankQuery,
+        lookupPreRevisionForActiveProcess(dniCandidates),
+        supabase.from("participantes").select("*").in("CODPOSTULANTE", dniCandidates),
+        supabase.from("reserva_vacantes_detalles").select("*, batch:reserva_vacantes_bloques(*)").in("student_code", dniCandidates),
+        supabase.from("renuncias").select("*").in("student_code", dniCandidates),
+      ]);
+
+      if (rankExactRes.error) throw rankExactRes.error;
+
+      let rankRow: any = rankExactRes.data && rankExactRes.data.length > 0 ? rankExactRes.data[0] : null;
+      if (!rankRow && activeProcessName) {
+        const normModalidad = activeProcessName.replace(/[\s_-]+/g, "%");
+        const { data: flexRankData } = await supabase
+          .from("adjudicacion_ranking")
+          .select("*")
+          .ilike("modalidad", `%${normModalidad}%`)
+          .in("dni", dniCandidates);
+        if (flexRankData && flexRankData.length > 0) {
+          rankRow = flexRankData[0];
         }
-      } else if (data) {
-        // Query cross-reference databases in parallel
-        const cleanDni = dni.trim();
-        const [resPart, resReservas, resRenuncias] = await Promise.all([
-          supabase.from("participantes").select("*").eq("CODPOSTULANTE", cleanDni),
-          supabase.from("reserva_vacantes_detalles").select("*, batch:reserva_vacantes_bloques(*)").eq("student_code", cleanDni),
-          supabase.from("renuncias").select("*").eq("student_code", cleanDni)
-        ]);
+      }
 
-        const partRec = resPart.data && resPart.data.length > 0 ? resPart.data[0] : null;
-        const resRec = resReservas.data && resReservas.data.length > 0 ? resReservas.data[0] : null;
-        const renRec = resRenuncias.data && resRenuncias.data.length > 0 ? resRenuncias.data[0] : null;
+      const partRec = resPart.data && resPart.data.length > 0 ? resPart.data[0] : null;
+      const resRec = resReservas.data && resReservas.data.length > 0 ? resReservas.data[0] : null;
+      const renRec = resRenuncias.data && resRenuncias.data.length > 0 ? resRenuncias.data[0] : null;
 
-        const crossWarnings = (partRec || resRec || renRec)
+      const crossWarnings =
+        partRec || resRec || renRec
           ? {
               partRecord: partRec,
               resRecord: resRec,
@@ -1252,31 +1851,172 @@ export default function Adjudication() {
             }
           : undefined;
 
-        if (data.estado_asistencia) {
-          notifyAttendance(
-            `El postulante ${data.nombre} ya tiene su asistencia registrada.`,
-            "info",
-            crossWarnings
-          );
+      const preRevAdmittedData = preRevMatch?.isAdmitted
+        ? {
+            nombre: preRevMatch.nombre,
+            dni: preRevMatch.dni,
+            carrera: preRevMatch.carrera,
+            condicion: preRevMatch.condicion,
+            modalidadNombre: preRevMatch.modalidadNombre,
+            nota: preRevMatch.nota,
+            orden_merito: preRevMatch.orden_merito,
+          }
+        : undefined;
+
+      if (rankRow) {
+        const rankingInfo = {
+          nombre: rankRow.nombre,
+          dni: rankRow.dni,
+          area: rankRow.area,
+          orden_merito: rankRow.orden_merito,
+          nota: rankRow.nota,
+          escuela_adjudicada: rankRow.escuela_adjudicada,
+        };
+
+        if (rankRow.estado_asistencia) {
+          playAttendanceBeep(preRevAdmittedData ? "alert" : "info");
+          notifyAttendance({
+            text: preRevAdmittedData
+              ? `YA PRESENTE EN RANKING — ⚠️ TAMBIÉN FIGURA COMO INGRESANTE EN PRE-REVISIÓN`
+              : `El postulante ${rankRow.nombre} ya tiene asistencia registrada.`,
+            subtitle: `SÍ está en el Ranking • Área ${rankRow.area} • Puesto N° ${rankRow.orden_merito}`,
+            type: preRevAdmittedData ? "warning" : "info",
+            inRanking: true,
+            rankingInfo,
+            preRevisionAdmitted: preRevAdmittedData,
+            warnings: crossWarnings,
+          });
+          pushRecentScan({
+            dni: cleanDni,
+            nombre: rankRow.nombre,
+            badge: preRevAdmittedData ? "Presente + Ingreso Pre-Rev" : "Ya Presente",
+            tone: preRevAdmittedData ? "warning" : "info",
+            detail: `Área ${rankRow.area} • Mérito #${rankRow.orden_merito}`,
+          });
         } else {
+          const wasWithdrawn = isWithdrawnFromAdjudication(rankRow);
           const { error: updError } = await supabase
             .from("adjudicacion_ranking")
-            .update({ estado_asistencia: true })
-            .eq("id", data.id);
+            .update({ estado_asistencia: true, observacion: null })
+            .eq("id", rankRow.id);
 
           if (updError) throw updError;
-          notifyAttendance(
-            `Asistencia registrada: ${data.nombre} (Puesto: ${data.orden_merito})`,
-            "success",
-            crossWarnings
+
+          setRanking((prev) =>
+            prev.map((r) =>
+              r.id === rankRow.id ? { ...r, estado_asistencia: true, observacion: null } : r
+            )
           );
-          fetchData();
+
+          if (preRevAdmittedData) {
+            playAttendanceBeep("alert");
+            notifyAttendance({
+              text: `⚠️ ASISTENCIA REGISTRADA, PERO YA INGRESÓ EN PRE-REVISIÓN`,
+              subtitle: `${rankRow.nombre} (Área ${rankRow.area} • Puesto N° ${rankRow.orden_merito}) también figura como ingresante a ${preRevAdmittedData.carrera}`,
+              type: "warning",
+              inRanking: true,
+              rankingInfo,
+              preRevisionAdmitted: preRevAdmittedData,
+              warnings: crossWarnings,
+            });
+            pushRecentScan({
+              dni: cleanDni,
+              nombre: rankRow.nombre,
+              badge: "Asistió + Ingreso Pre-Rev",
+              tone: "warning",
+              detail: `Área ${rankRow.area} • #${rankRow.orden_merito} • ${preRevAdmittedData.carrera}`,
+            });
+          } else {
+            playAttendanceBeep("success");
+            notifyAttendance({
+              text: wasWithdrawn
+                ? `✅ Asistencia restaurada: ${rankRow.nombre}`
+                : `✅ Asistencia registrada: ${rankRow.nombre}`,
+              subtitle: wasWithdrawn
+                ? `Antes figuraba como "${WITHDRAWN_OBSERVATION}" • Área ${rankRow.area} • Puesto N° ${rankRow.orden_merito}`
+                : `SÍ está en el Ranking • Área ${rankRow.area} • Puesto N° ${rankRow.orden_merito} • Nota: ${rankRow.nota}`,
+              type: "success",
+              inRanking: true,
+              rankingInfo,
+              warnings: crossWarnings,
+            });
+            pushRecentScan({
+              dni: cleanDni,
+              nombre: rankRow.nombre,
+              badge: wasWithdrawn ? "Asistencia Restaurada" : "Asistió (En Ranking)",
+              tone: "success",
+              detail: `Área ${rankRow.area} • Mérito #${rankRow.orden_merito} • Nota ${rankRow.nota}`,
+            });
+          }
+          fetchData(true);
         }
+      } else if (preRevAdmittedData) {
+        // NO está en el ranking porque YA INGRESÓ en Pre-Revisión de esta modalidad
+        playAttendanceBeep("alert");
+        notifyAttendance({
+          text: `🚫 NO ENTRA AL RANKING — YA INGRESÓ EN PRE-REVISIÓN`,
+          subtitle: `${preRevAdmittedData.nombre} (DNI ${cleanDni}) ya ingresó a ${preRevAdmittedData.carrera} en ${preRevAdmittedData.modalidadNombre}. No le corresponde adjudicar.`,
+          type: "error",
+          inRanking: false,
+          preRevisionAdmitted: preRevAdmittedData,
+          warnings: crossWarnings,
+        });
+        pushRecentScan({
+          dni: cleanDni,
+          nombre: preRevAdmittedData.nombre,
+          badge: "Ya Ingresó (No Ranking)",
+          tone: "error",
+          detail: `Ingresó a ${preRevAdmittedData.carrera} (${preRevAdmittedData.modalidadNombre})`,
+        });
+      } else if (preRevMatch) {
+        playAttendanceBeep("alert");
+        notifyAttendance({
+          text: `DNI ${cleanDni} (${preRevMatch.nombre}) no figura en el ranking de adjudicación.`,
+          subtitle: `En Pre-Revisión (${preRevMatch.modalidadNombre}) figura como: ${preRevMatch.condicion}`,
+          type: "error",
+          inRanking: false,
+          preRevisionRecord: {
+            nombre: preRevMatch.nombre,
+            condicion: preRevMatch.condicion,
+            modalidadNombre: preRevMatch.modalidadNombre,
+          },
+          warnings: crossWarnings,
+        });
+        pushRecentScan({
+          dni: cleanDni,
+          nombre: preRevMatch.nombre,
+          badge: "Fuera de Ranking",
+          tone: "error",
+          detail: `Pre-Revisión: ${preRevMatch.condicion}`,
+        });
+      } else {
+        playAttendanceBeep("alert");
+        notifyAttendance({
+          text: `DNI ${cleanDni} no encontrado en el ranking ni en la pre-revisión de ${activeProcessName}.`,
+          type: "error",
+          inRanking: false,
+          warnings: crossWarnings,
+        });
+        pushRecentScan({
+          dni: cleanDni,
+          nombre: partRec?.NOMBRE || "No registrado",
+          badge: "No Encontrado",
+          tone: "error",
+          detail: `No figura en ${activeProcessName}`,
+        });
       }
     } catch (err: any) {
-      notifyAttendance("Error conexion: " + err.message, "error");
+      playAttendanceBeep("alert");
+      notifyAttendance({
+        text: "Error de conexión: " + err.message,
+        type: "error",
+      });
     } finally {
-      setScannedDni("");
+      isProcessingAttendanceRef.current = false;
+      setIsCheckingAttendance(false);
+      setTimeout(() => {
+        attendanceInputRef.current?.focus();
+      }, 60);
       setTimeout(() => {
         if (scannerRef.current) {
           try {
@@ -1285,7 +2025,7 @@ export default function Adjudication() {
             // Ignore if error on resume
           }
         }
-      }, 2500);
+      }, 1500);
     }
   };
 
@@ -2359,31 +3099,141 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
       </div>
 
       {activeTab === "attendance" && (
-        <div className="max-w-md mx-auto space-y-6 pt-4 pb-20">
+        <div className="max-w-lg mx-auto space-y-5 pt-4 pb-20">
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm text-center">
             <h2 className="text-xl font-black text-slate-900 uppercase tracking-tight">
               Registro de Asistencia
             </h2>
             <p className="text-xs font-bold text-slate-500 mt-1">
-              Escanea el DNI del postulante en puerta
+              Pistolea con lector de código de barras o escanea con cámara ({activeProcessName})
             </p>
           </div>
 
-          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
-            <div id="reader" className="w-full bg-slate-100"></div>
-          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleRegisterAttendance(scannedDni);
+            }}
+            onClick={() => attendanceInputRef.current?.focus()}
+            className="bg-white p-6 flex flex-col gap-3 rounded-3xl border-2 border-primary/20 shadow-md cursor-text"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="attendance-dni-input"
+                className="text-[10px] font-black uppercase text-slate-500 tracking-widest flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined text-sm text-primary">barcode_scanner</span>
+                INGRESO MANUAL / LECTOR DE CÓDIGO DE BARRAS
+              </label>
+              <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Enter automático
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="attendance-dni-input"
+                ref={attendanceInputRef}
+                type="text"
+                autoFocus
+                autoComplete="off"
+                value={scannedDni}
+                onChange={(e) => setScannedDni(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleRegisterAttendance(scannedDni);
+                  }
+                }}
+                placeholder="Escanee o ingrese DNI..."
+                className="flex-1 bg-slate-50 border border-slate-200 px-4 py-3.5 rounded-xl font-black text-lg text-slate-800 outline-none text-center tracking-widest focus:border-primary focus:bg-white transition-all"
+              />
+              <button
+                type="submit"
+                disabled={isCheckingAttendance || !scannedDni.trim()}
+                className="bg-primary hover:bg-primary/90 disabled:opacity-40 text-white px-6 py-3.5 rounded-xl font-black uppercase shadow-sm transition-all flex items-center justify-center min-w-[76px]"
+              >
+                {isCheckingAttendance ? (
+                  <span className="material-symbols-outlined animate-spin text-lg">progress_activity</span>
+                ) : (
+                  "OK"
+                )}
+              </button>
+            </div>
+          </form>
 
           {attendanceMessage && (
             <div
-              className={`p-4 rounded-xl border text-sm ${
+              className={`p-5 rounded-3xl border-2 text-sm shadow-lg animate-fade-in ${
                 attendanceMessage.type === "success"
-                  ? "bg-green-50 border-green-200 text-green-700"
-                  : attendanceMessage.type === "error"
-                    ? "bg-red-50 border-red-200 text-red-700"
-                    : "bg-blue-50 border-blue-200 text-blue-700"
+                  ? "bg-green-50 border-green-300 text-green-800"
+                  : attendanceMessage.type === "warning"
+                    ? "bg-amber-50 border-amber-400 text-amber-950"
+                    : attendanceMessage.type === "error"
+                      ? "bg-red-50 border-red-300 text-red-800"
+                      : "bg-blue-50 border-blue-300 text-blue-800"
               }`}
             >
-              <div className="font-bold text-center">{attendanceMessage.text}</div>
+              <div className="flex items-center justify-center gap-2 font-black text-base text-center uppercase tracking-tight">
+                <span className="material-symbols-outlined text-2xl shrink-0">
+                  {attendanceMessage.type === "success"
+                    ? "check_circle"
+                    : attendanceMessage.type === "warning"
+                      ? "warning"
+                      : attendanceMessage.type === "error"
+                        ? "cancel"
+                        : "info"}
+                </span>
+                <span>{attendanceMessage.text}</span>
+              </div>
+
+              {attendanceMessage.subtitle && (
+                <p className="font-bold text-xs text-center mt-1.5 opacity-90 leading-relaxed">
+                  {attendanceMessage.subtitle}
+                </p>
+              )}
+
+              {/* Tarjeta destacada: Sí está en el Ranking */}
+              {attendanceMessage.inRanking && attendanceMessage.rankingInfo && (
+                <div className="mt-3 bg-white/80 border border-current/15 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-black text-[10px] uppercase">
+                      Área {attendanceMessage.rankingInfo.area}
+                    </span>
+                    <span className="font-black text-slate-800">
+                      Mérito N° {attendanceMessage.rankingInfo.orden_merito}
+                    </span>
+                  </div>
+                  <div className="font-bold text-slate-600">
+                    DNI: {attendanceMessage.rankingInfo.dni} • Nota: {attendanceMessage.rankingInfo.nota}
+                  </div>
+                  {attendanceMessage.rankingInfo.escuela_adjudicada && (
+                    <div className="w-full text-[11px] font-black text-emerald-700 bg-emerald-100/70 px-2.5 py-1 rounded-lg text-center uppercase">
+                      Ya adjudicó: {attendanceMessage.rankingInfo.escuela_adjudicada}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tarjeta destacada: Ya ingresó según Pre-Revisión */}
+              {attendanceMessage.preRevisionAdmitted && (
+                <div className="mt-3 bg-red-600 text-white rounded-2xl p-4 shadow-md text-left space-y-1.5">
+                  <div className="flex items-center gap-2 font-black text-xs uppercase tracking-wider">
+                    <span className="material-symbols-outlined text-lg">verified_user</span>
+                    YA INGRESÓ SEGÚN PRE-REVISIÓN ({attendanceMessage.preRevisionAdmitted.modalidadNombre})
+                  </div>
+                  <p className="text-xs font-bold leading-relaxed">
+                    Postulante: <span className="font-black underline">{attendanceMessage.preRevisionAdmitted.nombre}</span>
+                  </p>
+                  <p className="text-xs font-bold">
+                    Carrera asignada: <span className="font-black bg-white/20 px-2 py-0.5 rounded">{attendanceMessage.preRevisionAdmitted.carrera}</span>
+                  </p>
+                  <div className="text-[11px] font-bold opacity-95 flex flex-wrap gap-3 pt-0.5">
+                    <span>Condición: {attendanceMessage.preRevisionAdmitted.condicion}</span>
+                    {attendanceMessage.preRevisionAdmitted.nota && <span>Nota: {attendanceMessage.preRevisionAdmitted.nota}</span>}
+                    {attendanceMessage.preRevisionAdmitted.orden_merito && <span>Mérito: N° {attendanceMessage.preRevisionAdmitted.orden_merito}</span>}
+                  </div>
+                </div>
+              )}
 
               {/* Warnings display for the scanned/entered student */}
               {attendanceMessage.warnings && (attendanceMessage.warnings.partRecord || attendanceMessage.warnings.resRecord || attendanceMessage.warnings.renRecord) && (
@@ -2444,25 +3294,59 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
             </div>
           )}
 
-          <div className="bg-white p-6 flex flex-col gap-4 rounded-3xl border border-slate-200 shadow-sm">
-            <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest text-center">
-              INGRESO MANUAL DE DNI
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={scannedDni}
-                onChange={(e) => setScannedDni(e.target.value)}
-                placeholder="Ej: 70000000"
-                className="flex-1 bg-slate-50 border border-slate-200 px-4 py-3 rounded-xl font-bold text-slate-700 outline-none text-center tracking-widest focus:border-primary"
-              />
-              <button
-                onClick={() => handleRegisterAttendance(scannedDni)}
-                className="bg-primary text-white px-6 py-3 rounded-xl font-black uppercase shadow-sm"
-              >
-                OK
-              </button>
+          {recentScans.length > 0 && (
+            <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-sm space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest">
+                  Últimos escaneos de la sesión
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRecentScans([])}
+                  className="text-[10px] font-bold text-slate-400 hover:text-slate-600"
+                >
+                  Limpiar
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {recentScans.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-black text-slate-800 truncate">{item.nombre}</div>
+                      <div className="text-[11px] font-bold text-slate-500 truncate">
+                        {item.dni} • {item.detail}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span
+                        className={`inline-block text-[9px] font-black uppercase px-2 py-0.5 rounded-md ${
+                          item.tone === "success"
+                            ? "bg-green-100 text-green-700"
+                            : item.tone === "warning"
+                              ? "bg-amber-100 text-amber-800"
+                              : item.tone === "error"
+                                ? "bg-red-100 text-red-700"
+                                : "bg-blue-100 text-blue-700"
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                      <div className="text-[9px] font-bold text-slate-400 mt-0.5">{item.time}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
+          )}
+
+          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 text-[10px] font-black uppercase tracking-widest text-slate-400 text-center">
+              Escáner por Cámara (Opcional)
+            </div>
+            <div id="reader" className="w-full bg-slate-100"></div>
           </div>
         </div>
       )}
@@ -2590,6 +3474,18 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
                     settings
                   </span>
                   Configurar Vacantes
+                </button>
+
+                <button
+                  onClick={() => setShowWithdrawModal(true)}
+                  disabled={!activeProcessName || isAlreadyMigrated}
+                  className="px-4 py-2.5 bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 hover:border-amber-300 rounded-xl font-black text-xs uppercase tracking-wider transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center gap-1.5 shadow-sm disabled:opacity-40 disabled:pointer-events-none"
+                  title="Buscar postulante sin perder el orden actual para marcar No adjudica / Se retiró (F4)"
+                >
+                  <span className="material-symbols-outlined text-[18px] text-amber-600 font-bold">
+                    person_off
+                  </span>
+                  Retiro / No Adjudica
                 </button>
 
                 <button
@@ -2850,6 +3746,11 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
                                 <span className="inline-flex items-center gap-1 px-3 py-1 bg-green-100 text-green-700 text-[10px] font-black rounded-lg uppercase border border-green-200 animate-pulse">
                                   <span className="size-1.5 rounded-full bg-green-500" />
                                   Presente
+                                </span>
+                              ) : isWithdrawnFromAdjudication(student) ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 text-amber-800 text-[10px] font-black rounded-lg uppercase border border-amber-200">
+                                  <span className="size-1.5 rounded-full bg-amber-500" />
+                                  No adjudica
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-3 py-1 bg-slate-200 text-slate-500 text-[10px] font-black rounded-lg uppercase">
@@ -3498,11 +4399,24 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
                 {activeProcessName} — AREA {selectedArea}
               </h1>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-3">
               <div className="text-right text-xs text-slate-500 font-bold hidden md:block leading-relaxed">
                 <div>Ayuda: Flechas <span className="text-primary font-black px-1.5 py-0.5 bg-slate-200 rounded border border-slate-300">◀ Derecha/Izquierda ▶</span> para navegar en el ranking</div>
-                <div>Y presione <span className="text-primary font-black px-1.5 py-0.5 bg-slate-200 rounded border border-slate-300">⏎ Enter</span> para Adjudicar</div>
+                <div>Presione <span className="text-primary font-black px-1.5 py-0.5 bg-slate-200 rounded border border-slate-300">⏎ Enter</span> para Adjudicar • <span className="text-amber-700 font-black px-1.5 py-0.5 bg-amber-100 rounded border border-amber-200">F4</span> Retiro rápido</div>
               </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowWithdrawModal(true);
+                }}
+                disabled={isAlreadyMigrated}
+                className="px-4 py-2.5 bg-amber-50 hover:bg-amber-100 disabled:opacity-40 text-amber-800 border border-amber-200 rounded-2xl transition-all flex items-center gap-2 shadow-sm font-black text-xs uppercase tracking-wider"
+                title="Registrar retiro (No adjudica / Se retiró) sin perder el orden actual (F4)"
+              >
+                <span className="material-symbols-outlined text-[18px] text-amber-600">person_off</span>
+                Retiro / No Adjudica
+              </button>
               <button
                 onClick={() => setIsMaximized(false)}
                 className="p-3 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 rounded-2xl transition-all border border-slate-200 flex items-center justify-center shadow-md hover:-translate-y-0.5"
@@ -3556,6 +4470,11 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
                               <span className="size-2 rounded-full bg-green-500 shadow-md shadow-green-500/50" />
                               PRESENTE
                             </span>
+                          ) : isWithdrawnFromAdjudication(activeStudent) ? (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-50 border border-amber-200 text-amber-800 font-black text-[11px] rounded-xl uppercase tracking-wider">
+                              <span className="size-2 rounded-full bg-amber-500" />
+                              NO ADJUDICA / SE RETIRÓ
+                            </span>
                           ) : (
                             <span className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 border border-slate-200 text-slate-400 font-black text-xs rounded-xl uppercase tracking-widest">
                               <span className="size-2 rounded-full bg-slate-300" />
@@ -3608,95 +4527,218 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
               )}
 
               {/* LIVE SEARCHABLE/SCROLLABLE RANKING LIST */}
-              <div className="flex-1 bg-white border border-slate-200 rounded-3xl flex flex-col overflow-hidden shadow-lg">
-                <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
-                  <div className="flex items-center gap-3">
-                    <span className="material-symbols-outlined text-slate-500">group</span>
-                    <h3 className="text-sm font-black text-slate-700 uppercase tracking-widest">
-                      Lista General de Orden de Merito ({ranking.length} postulantes)
-                    </h3>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => {
-                        setSelectedRankIndex((prev) => Math.max(0, prev - 1));
-                      }}
-                      disabled={selectedRankIndex <= 0}
-                      className="p-2 bg-white hover:bg-slate-50 disabled:opacity-30 border border-slate-200 text-slate-600 rounded-xl transition-colors flex items-center justify-center"
-                    >
-                      <span className="material-symbols-outlined text-sm font-black">arrow_upward</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setSelectedRankIndex((prev) => Math.min(ranking.length - 1, prev + 1));
-                      }}
-                      disabled={selectedRankIndex >= ranking.length - 1}
-                      className="p-2 bg-white hover:bg-slate-50 disabled:opacity-30 border border-slate-200 text-slate-600 rounded-xl transition-colors flex items-center justify-center"
-                    >
-                      <span className="material-symbols-outlined text-sm font-black">arrow_downward</span>
-                    </button>
-                  </div>
-                </div>
+              {(() => {
+                const pendingPresentIndices = ranking.reduce<number[]>((acc, s, i) => {
+                  if (s.estado_asistencia && !s.escuela_adjudicada && !isWithdrawnFromAdjudication(s)) {
+                    acc.push(i);
+                  }
+                  return acc;
+                }, []);
 
-                <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-slate-50/45">
-                  {ranking.map((student, idx) => (
-                    <div
-                      key={student.id}
-                      ref={(el) => { cardRefs.current[idx] = el; }}
-                      onClick={() => setSelectedRankIndex(idx)}
-                      className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-4 ${
-                        idx === selectedRankIndex
-                          ? "bg-primary/5 border-primary shadow-md ring-2 ring-primary/20 scale-[1.005]"
-                          : "bg-white border-slate-100 hover:bg-slate-50"
-                      }`}
-                    >
-                      <div className="flex items-center gap-4 min-w-0">
-                        <div className={`size-10 rounded-xl flex items-center justify-center font-black ${
-                          idx === selectedRankIndex
-                            ? "bg-primary text-white shadow-lg"
-                            : "bg-slate-100 border border-slate-250 text-slate-500"
-                        }`}>
-                          {idx + 1}
+                const searchNorm = normalizeSearchText(mcSearch);
+                const filteredMcRanking = ranking
+                  .map((student, originalIdx) => ({ student, originalIdx }))
+                  .filter(({ student }) => {
+                    if (!searchNorm) return true;
+                    return (
+                      normalizeSearchText(student.nombre).includes(searchNorm) ||
+                      String(student.dni || "").toUpperCase().includes(searchNorm)
+                    );
+                  });
+
+                const jumpToFirstPendingPresent = (e: React.MouseEvent<HTMLButtonElement>) => {
+                  e.currentTarget.blur();
+                  if (pendingPresentIndices.length === 0) return;
+                  setMcSearch("");
+                  setSelectedRankIndex(pendingPresentIndices[0]);
+                };
+
+                const jumpToNextPendingPresent = (e: React.MouseEvent<HTMLButtonElement>) => {
+                  e.currentTarget.blur();
+                  if (pendingPresentIndices.length === 0) return;
+                  setMcSearch("");
+                  const nextIdx = pendingPresentIndices.find((idx) => idx > selectedRankIndex);
+                  setSelectedRankIndex(nextIdx !== undefined ? nextIdx : pendingPresentIndices[0]);
+                };
+
+                return (
+                  <div className="flex-1 bg-white border border-slate-200 rounded-3xl flex flex-col overflow-hidden shadow-lg">
+                    <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                      <div className="flex items-center gap-3">
+                        <span className="material-symbols-outlined text-slate-500">group</span>
+                        <div>
+                          <h3 className="text-sm font-black text-slate-700 uppercase tracking-widest">
+                            Lista General de Orden de Merito ({ranking.length} postulantes)
+                          </h3>
+                          {mcSearch.trim() && (
+                            <p className="text-[11px] font-bold text-primary">
+                              Mostrando {filteredMcRanking.length} coincidencia{filteredMcRanking.length === 1 ? "" : "s"}
+                            </p>
+                          )}
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className={`font-black uppercase text-sm truncate ${
-                              idx === selectedRankIndex ? "text-primary" : "text-slate-800"
+                      </div>
+
+                      {/* Buscador por DNI o Nombre + Atajos a Presentes */}
+                      <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+                        <div className="relative min-w-[220px] max-w-xs flex-1">
+                          <span className="material-symbols-outlined text-slate-400 text-[18px] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                            search
+                          </span>
+                          <input
+                            ref={mcSearchInputRef}
+                            type="text"
+                            value={mcSearch}
+                            onChange={(e) => setMcSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                if (filteredMcRanking.length > 0) {
+                                  setSelectedRankIndex(filteredMcRanking[0].originalIdx);
+                                  e.currentTarget.blur();
+                                }
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setMcSearch("");
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            placeholder="Buscar por DNI o nombre... (/)"
+                            className="w-full bg-white border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-xs font-bold text-slate-800 outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-all"
+                          />
+                          {mcSearch && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMcSearch("");
+                                mcSearchInputRef.current?.focus();
+                              }}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 flex items-center justify-center"
+                              title="Limpiar búsqueda"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">close</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={jumpToFirstPendingPresent}
+                          disabled={pendingPresentIndices.length === 0}
+                          className="px-3 py-2 bg-white hover:bg-emerald-50 disabled:opacity-40 border border-emerald-200 text-emerald-700 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1 shadow-sm"
+                          title="Ir al primer postulante presente pendiente de adjudicar"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">first_page</span>
+                          1° Presente
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={jumpToNextPendingPresent}
+                          disabled={pendingPresentIndices.length === 0}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-sm"
+                          title="Saltar al siguiente postulante presente pendiente de adjudicar"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">skip_next</span>
+                          Siguiente Presente
+                          <span className="px-1.5 py-0.5 rounded-md bg-white/20 text-[10px] font-black">
+                            {pendingPresentIndices.length}
+                          </span>
+                        </button>
+
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              setSelectedRankIndex((prev) => Math.max(0, prev - 1));
+                            }}
+                            disabled={selectedRankIndex <= 0}
+                            className="p-2 bg-white hover:bg-slate-50 disabled:opacity-30 border border-slate-200 text-slate-600 rounded-xl transition-colors flex items-center justify-center"
+                          >
+                            <span className="material-symbols-outlined text-sm font-black">arrow_upward</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              setSelectedRankIndex((prev) => Math.min(ranking.length - 1, prev + 1));
+                            }}
+                            disabled={selectedRankIndex >= ranking.length - 1}
+                            className="p-2 bg-white hover:bg-slate-50 disabled:opacity-30 border border-slate-200 text-slate-600 rounded-xl transition-colors flex items-center justify-center"
+                          >
+                            <span className="material-symbols-outlined text-sm font-black">arrow_downward</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-slate-50/45">
+                      {filteredMcRanking.map(({ student, originalIdx }) => (
+                        <div
+                          key={student.id}
+                          ref={(el) => { cardRefs.current[originalIdx] = el; }}
+                          onClick={() => setSelectedRankIndex(originalIdx)}
+                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-4 ${
+                            originalIdx === selectedRankIndex
+                              ? "bg-primary/5 border-primary shadow-md ring-2 ring-primary/20 scale-[1.005]"
+                              : "bg-white border-slate-100 hover:bg-slate-50"
+                          }`}
+                        >
+                          <div className="flex items-center gap-4 min-w-0">
+                            <div className={`size-10 rounded-xl flex items-center justify-center font-black ${
+                              originalIdx === selectedRankIndex
+                                ? "bg-primary text-white shadow-lg"
+                                : "bg-slate-100 border border-slate-250 text-slate-500"
                             }`}>
-                              {student.nombre}
-                            </span>
-                            {student.estado_asistencia && (
-                              <span className="text-[10px] bg-green-50 text-green-700 border border-green-200 px-2 py-0.5 rounded-md uppercase font-black leading-none shrink-0 animate-pulse">
-                                Presente
+                              {originalIdx + 1}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className={`font-black uppercase text-sm truncate ${
+                                  originalIdx === selectedRankIndex ? "text-primary" : "text-slate-800"
+                                }`}>
+                                  {student.nombre}
+                                </span>
+                                {student.estado_asistencia ? (
+                                  <span className="text-[10px] bg-green-50 text-green-700 border border-green-200 px-2 py-0.5 rounded-md uppercase font-black leading-none shrink-0 animate-pulse">
+                                    Presente
+                                  </span>
+                                ) : isWithdrawnFromAdjudication(student) ? (
+                                  <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-md uppercase font-black leading-none shrink-0">
+                                    No adjudica / Se retiró
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="text-xs text-slate-500 mt-1 font-bold">
+                                Mérito N° {student.orden_merito} • DNI: {student.dni} • Nota: {student.nota}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 text-right">
+                            {student.escuela_adjudicada ? (
+                              <span className="inline-block text-xs font-black bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-xl uppercase tracking-widest shadow-sm">
+                                Adjudicado: {student.escuela_adjudicada}
+                              </span>
+                            ) : (
+                              <span className="text-xs font-bold text-slate-450">
+                                Esp. Adjudicación
                               </span>
                             )}
                           </div>
-                          <div className="text-xs text-slate-500 mt-1 font-bold">
-                            DNI: {student.dni} • Nota: {student.nota}
-                          </div>
                         </div>
-                      </div>
-
-                      <div className="shrink-0 text-right">
-                        {student.escuela_adjudicada ? (
-                          <span className="inline-block text-xs font-black bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-xl uppercase tracking-widest shadow-sm">
-                            Adjudicado: {student.escuela_adjudicada}
-                          </span>
-                        ) : (
-                          <span className="text-xs font-bold text-slate-450">
-                            Esp. Adjudicación
-                          </span>
-                        )}
-                      </div>
+                      ))}
+                      {filteredMcRanking.length === 0 && (
+                        <div className="text-center text-slate-400 py-12 font-bold">
+                          {mcSearch.trim()
+                            ? `No se encontraron postulantes para "${mcSearch}".`
+                            : "No hay postulantes."}
+                        </div>
+                      )}
                     </div>
-                  ))}
-                  {ranking.length === 0 && (
-                    <div className="text-center text-slate-400 py-12 font-bold">
-                      No hay postulantes.
-                    </div>
-                  )}
-                </div>
-              </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Right Portion (4/12): Live Vacancy Panel */}
@@ -4149,6 +5191,243 @@ ALTER TABLE adjudicacion_ranking DISABLE ROW LEVEL SECURITY;
           </div>
         );
       })()}
+
+      {/* Modal Independiente de Consulta / Retiro Rápido (Portal sobre document.body con z-[9999] para aparecer siempre adelante de todo, incluso en Modo Pantalla Completa) */}
+      {showWithdrawModal &&
+        typeof document !== "undefined" &&
+        createPortal(
+          (() => {
+            const rawTerm = withdrawSearch.trim();
+            const normTerm = normalizeSearchText(rawTerm);
+            const isNumericTerm = /^\d+$/.test(rawTerm);
+            const pool = withdrawPool.length > 0 ? withdrawPool : ranking;
+
+            const matches = rawTerm
+              ? pool
+                  .filter((s) => {
+                    if (isNumericTerm) {
+                      return (
+                        String(s.orden_merito) === rawTerm ||
+                        String(s.dni || "").includes(rawTerm) ||
+                        String(s.orden_merito).includes(rawTerm)
+                      );
+                    }
+                    return (
+                      normalizeSearchText(s.nombre).includes(normTerm) ||
+                      String(s.dni || "").toUpperCase().includes(normTerm)
+                    );
+                  })
+                  .sort((a, b) => {
+                    const aExact =
+                      String(a.dni) === rawTerm || String(a.orden_merito) === rawTerm ? 1 : 0;
+                    const bExact =
+                      String(b.dni) === rawTerm || String(b.orden_merito) === rawTerm ? 1 : 0;
+                    if (aExact !== bExact) return bExact - aExact;
+                    const aSameArea = a.area === selectedArea ? 1 : 0;
+                    const bSameArea = b.area === selectedArea ? 1 : 0;
+                    if (aSameArea !== bSameArea) return bSameArea - aSameArea;
+                    return (a.orden_merito || 0) - (b.orden_merito || 0);
+                  })
+                  .slice(0, 25)
+              : pool.filter((s) => s.estado_asistencia && !s.escuela_adjudicada).slice(0, 25);
+
+            const activeTurnStudent = ranking[selectedRankIndex];
+
+            return (
+              <div
+                className="fixed inset-0 z-[9999] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
+                onClick={() => setShowWithdrawModal(false)}
+              >
+                <div
+                  className="bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Header */}
+                  <div className="p-6 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-4 shrink-0">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="p-1.5 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                          <span className="material-symbols-outlined text-lg font-bold">person_off</span>
+                        </span>
+                        <h3 className="text-lg font-black text-slate-900 uppercase tracking-tight">
+                          Retiro / No Adjudica (Sin perder turno)
+                        </h3>
+                      </div>
+                      <p className="text-xs font-bold text-slate-500 mt-1">
+                        Busca por <strong className="text-slate-700">N° Mérito, DNI o Nombre</strong>.
+                        {activeTurnStudent && (
+                          <span className="ml-1.5 text-primary">
+                            Turno actual protegido: Mérito N° {activeTurnStudent.orden_merito} ({activeTurnStudent.nombre})
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowWithdrawModal(false)}
+                      className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-400 hover:text-slate-700 border border-slate-200 transition-colors"
+                      title="Cerrar (Esc)"
+                    >
+                      <span className="material-symbols-outlined text-lg">close</span>
+                    </button>
+                  </div>
+
+                  {/* Search Input */}
+                  <div className="p-5 border-b border-slate-100 bg-white space-y-3 shrink-0">
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-slate-400 text-xl absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                        search
+                      </span>
+                      <input
+                        ref={withdrawInputRef}
+                        type="text"
+                        autoFocus
+                        value={withdrawSearch}
+                        onChange={(e) => setWithdrawSearch(e.target.value)}
+                        placeholder="Ej: 300 (mérito), 73916519 (DNI) o Apellidos y Nombres..."
+                        className="w-full bg-slate-50 border-2 border-slate-200 focus:border-amber-500 focus:bg-white rounded-2xl pl-11 pr-10 py-3 text-sm font-bold text-slate-800 outline-none transition-all"
+                      />
+                      {withdrawSearch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWithdrawSearch("");
+                            withdrawInputRef.current?.focus();
+                          }}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        >
+                          <span className="material-symbols-outlined text-lg">close</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-400 px-1">
+                      <span>
+                        {rawTerm
+                          ? `${matches.length} resultado${matches.length === 1 ? "" : "s"} en ${activeProcessName}`
+                          : "Mostrando asistentes presentes pendientes de adjudicar (o busque cualquier mérito/DNI)"}
+                      </span>
+                      {withdrawLoadingPool && (
+                        <span className="text-primary flex items-center gap-1">
+                          <span className="material-symbols-outlined animate-spin text-xs">progress_activity</span>
+                          Cargando todas las áreas...
+                        </span>
+                      )}
+                    </div>
+
+                    {withdrawFeedback && (
+                      <div
+                        className={`p-3 rounded-xl border text-xs font-bold ${
+                          withdrawFeedback.type === "success"
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                            : withdrawFeedback.type === "error"
+                              ? "bg-red-50 border-red-200 text-red-700"
+                              : "bg-blue-50 border-blue-200 text-blue-700"
+                        }`}
+                      >
+                        {withdrawFeedback.text}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Results List */}
+                  <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/60">
+                    {matches.map((student) => {
+                      const withdrawn = isWithdrawnFromAdjudication(student);
+                      const busy = withdrawBusyId === student.id;
+
+                      return (
+                        <div
+                          key={student.id}
+                          className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-[10px] font-black uppercase">
+                                Área {student.area}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-lg bg-primary/10 text-primary text-[11px] font-black">
+                                Mérito N° {student.orden_merito}
+                              </span>
+                              {student.estado_asistencia ? (
+                                <span className="px-2 py-0.5 rounded-lg bg-green-100 text-green-700 border border-green-200 text-[10px] font-black uppercase">
+                                  Presente
+                                </span>
+                              ) : withdrawn ? (
+                                <span className="px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-black uppercase">
+                                  No adjudica / Se retiró
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-500 text-[10px] font-black uppercase">
+                                  Ausente
+                                </span>
+                              )}
+                            </div>
+                            <h4 className="font-black text-slate-900 text-sm uppercase truncate mt-1.5">
+                              {student.nombre}
+                            </h4>
+                            <p className="text-xs font-bold text-slate-500 mt-0.5">
+                              DNI: {student.dni} • Nota: {student.nota}
+                            </p>
+                          </div>
+
+                          <div className="shrink-0 flex items-center gap-2">
+                            {student.escuela_adjudicada ? (
+                              <span className="text-[11px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-2 rounded-xl uppercase">
+                                Ya adjudicó: {student.escuela_adjudicada}
+                              </span>
+                            ) : withdrawn ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleSetStudentWithdrawal(student, false)}
+                                className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-sm"
+                              >
+                                <span className="material-symbols-outlined text-sm">undo</span>
+                                {busy ? "Guardando..." : "Restaurar Presente"}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleSetStudentWithdrawal(student, true)}
+                                className="px-3.5 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-sm"
+                              >
+                                <span className="material-symbols-outlined text-sm">person_off</span>
+                                {busy ? "Guardando..." : "No adjudica / Se retiró"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {matches.length === 0 && (
+                      <div className="text-center py-12 text-slate-400 font-bold text-sm">
+                        {rawTerm
+                          ? `No se encontraron postulantes para "${rawTerm}".`
+                          : "No hay postulantes presentes pendientes en este momento."}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Footer */}
+                  <div className="p-4 bg-white border-t border-slate-100 flex items-center justify-between text-xs font-bold text-slate-400 shrink-0">
+                    <span>Atajo rápido: F4 abrir • Esc cerrar</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowWithdrawModal(false)}
+                      className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-black uppercase text-xs transition-all"
+                    >
+                      Volver al llamado
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })(),
+          document.body
+        )}
     </div>
   );
 }

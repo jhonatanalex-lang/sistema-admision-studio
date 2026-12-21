@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { IntegratedStudentData, ApplicantApplicationRecord } from './IntegratedStudentModal';
-import { fixCareerName, isApplicantAdmitted } from '../pages/StudentLookup';
+import { fixCareerName, isApplicantAdmitted, normalizeProcessKey, getModalityAndSemesterFromPath } from '../pages/StudentLookup';
 import { getGatewayBaseUrl } from '../lib/fileGateway';
 
 export interface ExportStudentSheetModalProps {
@@ -107,11 +107,19 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
       const nota = String(adm.NOTA || '').trim() || '—';
       const puesto = adm.OMERITO ? String(adm.OMERITO).trim() : '—';
 
-      // Match documents
-      const docsForAdm = data.documents.filter(d => {
-        const p = (d.path || d.relativePath || '').toUpperCase();
-        return (adm.ANIO && p.includes(adm.ANIO)) || (adm.SEMESTRE && p.includes(`-${adm.SEMESTRE}`)) || p.includes('INGRESO');
+      // Match documents using exact process key first
+      const admKey = normalizeProcessKey(adm.MODALIDAD || '', adm.SEMESTRE || '', adm.ANIO || '');
+      let docsForAdm = data.documents.filter(d => {
+        const folderInfo = getModalityAndSemesterFromPath(d.path || d.relativePath || '');
+        const folderKey = normalizeProcessKey(folderInfo.label || d.concursoLabel || '', folderInfo.semester || '', folderInfo.year || '');
+        return admKey && folderKey === admKey;
       });
+      if (docsForAdm.length === 0) {
+        docsForAdm = data.documents.filter(d => {
+          const p = (d.path || d.relativePath || '').toUpperCase();
+          return (adm.ANIO && p.includes(adm.ANIO)) || (adm.SEMESTRE && p.includes(`-${adm.SEMESTRE}`)) || p.includes('INGRESO');
+        });
+      }
 
       const foto = docsForAdm.find(d => d.category === 'FOTO' || (d.name || d.filename).startsWith('1_1_'));
       const dniDoc = docsForAdm.find(d => d.category === 'DNI' || (d.name || d.filename).startsWith('2_1_'));
@@ -153,12 +161,20 @@ export const ExportStudentSheetModal: React.FC<ExportStudentSheetModalProps> = (
       const aula = app.aula ? String(app.aula).trim() : undefined;
       const condicion = String(app.condicion || (isAdmitted ? 'INGRESANTE' : 'NO ALCANZÓ VACANTE')).trim().toUpperCase();
 
-      // Find documents for this application
-      const docsForApp = data.documents.filter(d => {
-        const p = (d.path || d.relativePath || '').toUpperCase();
-        const procClean = proceso.replace(/CONCURSO DE ADMISIÓN\s*/i, '').trim();
-        return p.includes(procClean) || (app.rawRow?._anio && p.includes(app.rawRow._anio)) || (app.rawRow?.anio && p.includes(app.rawRow.anio));
+      // Find documents for this application using exact process key first
+      const appKey = normalizeProcessKey(proceso, String(app.rawRow?._semestre || app.rawRow?.semestre || ''), String(app.rawRow?._anio || app.rawRow?.anio || ''), app.rawRow);
+      let docsForApp = data.documents.filter(d => {
+        const folderInfo = getModalityAndSemesterFromPath(d.path || d.relativePath || '');
+        const folderKey = normalizeProcessKey(folderInfo.label || d.concursoLabel || '', folderInfo.semester || '', folderInfo.year || '');
+        return appKey && folderKey === appKey;
       });
+      if (docsForApp.length === 0) {
+        docsForApp = data.documents.filter(d => {
+          const p = (d.path || d.relativePath || '').toUpperCase();
+          const procClean = proceso.replace(/CONCURSO DE ADMISIÓN\s*/i, '').trim();
+          return p.includes(procClean) || (app.rawRow?._anio && p.includes(app.rawRow._anio)) || (app.rawRow?.anio && p.includes(app.rawRow.anio));
+        });
+      }
 
       const foto = docsForApp.find(d => d.category === 'FOTO' || (d.name || d.filename).startsWith('1_1_'));
       const dniDoc = docsForApp.find(d => d.category === 'DNI' || (d.name || d.filename).startsWith('2_1_'));
