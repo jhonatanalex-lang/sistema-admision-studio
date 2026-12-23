@@ -823,14 +823,8 @@ export default function Adjudication() {
         setAllModalidadesDb(modalitiesData);
       }
 
-      // Fetch modalities that have saved pre-revisions or vacantes (paginated to avoid 1000-row cap)
+      // Solo las modalidades que tienen Pre-Revisión real (pre_revision_archivos) pueden pasar a Adjudicación
       const activeSet = new Set<string>();
-      const { data: cvVacData } = await fetchAllSupabaseRows((from, to) =>
-        supabase.from("cv_vacantes").select("modalidad_id").range(from, to)
-      );
-      if (cvVacData) {
-        cvVacData.forEach((v) => v.modalidad_id && activeSet.add(v.modalidad_id));
-      }
 
       try {
         const resPreStatus = await fetch("/api/get-pre-revisions-status");
@@ -862,19 +856,29 @@ export default function Adjudication() {
       ]);
 
       const mods = new Set<string>();
-      if (vData) vData.forEach((d) => mods.add(d.modalidad));
-      if (rData) rData.forEach((d) => mods.add(d.modalidad));
+      if (vData) vData.forEach((d) => d.modalidad && mods.add(d.modalidad));
+      if (rData) rData.forEach((d) => d.modalidad && mods.add(d.modalidad));
 
       try {
         const { data: cData } = await supabase
           .from("clasificacion_de_adjudicacion")
           .select("modalidad");
-        if (cData) cData.forEach((d) => mods.add(d.modalidad));
+        if (cData) cData.forEach((d) => d.modalidad && mods.add(d.modalidad));
       } catch (_) {
         // Ignorar si la vista no existe
       }
 
-      setProcesos(Array.from(mods));
+      // Regla institucional: solo mostrar en Adjudicación procesos cuya modalidad exista en Pre-Revisión
+      const allModsArr = modalitiesData || [];
+      const validProcesos = Array.from(mods).filter((procName) => {
+        if (allModsArr.length === 0 || activeSet.size === 0) return true;
+        const pNorm = normalizeProcessName(procName);
+        return allModsArr.some(
+          (m: any) => normalizeProcessName(m.nombre) === pNorm && activeSet.has(m.id)
+        );
+      });
+
+      setProcesos(validProcesos);
     } catch (e) {
       console.error(e);
     } finally {
@@ -894,7 +898,7 @@ export default function Adjudication() {
       setModalidades([]);
       setSelectedModalidadId("");
     }
-  }, [selectedAnioId]);
+  }, [selectedAnioId, activeModalidadIds]);
 
   useEffect(() => {
     if (activeProcessName) {
@@ -1000,9 +1004,13 @@ export default function Adjudication() {
         .eq("cuadro_id", cuadroId)
         .order("orden", { ascending: true });
       if (error) throw error;
-      setModalidades(data || []);
-      if (data && data.length > 0) {
-        setSelectedModalidadId(data[0].id);
+      // Solo permitir iniciar adjudicación de modalidades que ya cuenten con Pre-Revisión
+      const withPreRevision = (data || []).filter((m: any) =>
+        activeModalidadIds.size === 0 ? true : activeModalidadIds.has(m.id)
+      );
+      setModalidades(withPreRevision);
+      if (withPreRevision.length > 0) {
+        setSelectedModalidadId(withPreRevision[0].id);
       } else {
         setSelectedModalidadId("");
       }
@@ -2431,11 +2439,9 @@ export default function Adjudication() {
         throw new Error(`No se encontró la modalidad exacta en el Cuadro de Vacantes: ${activeProcessName}`);
       }
 
-      // Populate activeSet only when multiple modality candidates exist to disambiguate
+      // Populate activeSet strictly from Pre-Revisión (never cv_vacantes) when multiple modality candidates exist
       if (candidates.length > 1) {
-        const activeSet = new Set<string>();
-        const { data: cvVacData } = await supabase.from("cv_vacantes").select("modalidad_id");
-        if (cvVacData) cvVacData.forEach(v => v.modalidad_id && activeSet.add(v.modalidad_id));
+        const activeSet = new Set<string>(activeModalidadIds);
         try {
           const resPreStatus = await fetch("/api/get-pre-revisions-status");
           if (resPreStatus.ok) {
