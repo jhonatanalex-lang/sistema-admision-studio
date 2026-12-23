@@ -85,9 +85,19 @@ async function startServer() {
   const PERMANENT_DRIVE_CONFIG = {
     folderUrl: "https://drive.google.com/drive/folders/1_90qY33PZYA0o2bIrmaQVs-KuMjY0CuF",
     folderId: "1_90qY33PZYA0o2bIrmaQVs-KuMjY0CuF",
-    folderName: "Expedientes de Salida - Admisión UNSAAC",
-    webhookUrl: "https://script.google.com/macros/s/AKfycby2HWpuos2D4e-Vv3AkMJSbVA-6b-pHTWUSJL0IJRcEWUghjK2qlWb27jiYazQZl5RK/exec",
+    folderName: "00_EXPEDIENTES_FISICOS (Admisión UNSAAC)",
+    webhookUrl: "https://script.google.com/macros/s/AKfycby7PuoTGpiONqb4AWfDk7abYx6oGFPW0MqpcwGOhFAOxdQ6bvfH39aQBDOWftS-GpDW/exec",
     autoUploadEnabled: true
+  };
+  const DEPRECATED_WEBHOOK_TOKENS = [
+    "AKfycby2HWpuos2D4e-Vv3AkMJSbVA-6b-pHTWUSJL0IJRcEWUghjK2qlWb27jiYazQZl5RK",
+    "AKfycbwQ5O0ZHI_YwKgcxVTFZfctlGACzuIbEKH2Q6Iuqm_jtCUQIXNQYpcsxorTb2dRZ9Zz",
+    "AKfycbzRWEapxjBKB1ulgzM0-_hzK-C7cx8aBvz88SH1kfUjaZWqqGGdrmYGIzGe9NHqkupr8Q"
+  ];
+  const sanitizeServerWebhook = (u?: string) => {
+    const t = (u || "").trim();
+    if (!t || DEPRECATED_WEBHOOK_TOKENS.some((tok) => t.includes(tok))) return PERMANENT_DRIVE_CONFIG.webhookUrl;
+    return t;
   };
 
   app.get("/api/drive-config", (req, res) => {
@@ -99,7 +109,7 @@ async function startServer() {
           folderUrl: parsed.folderUrl || PERMANENT_DRIVE_CONFIG.folderUrl,
           folderId: parsed.folderId || PERMANENT_DRIVE_CONFIG.folderId,
           folderName: parsed.folderName || PERMANENT_DRIVE_CONFIG.folderName,
-          webhookUrl: parsed.webhookUrl || PERMANENT_DRIVE_CONFIG.webhookUrl,
+          webhookUrl: sanitizeServerWebhook(parsed.webhookUrl),
           autoUploadEnabled: parsed.autoUploadEnabled !== false
         });
       }
@@ -139,6 +149,7 @@ async function startServer() {
       }
 
       if (!webhookUrl) webhookUrl = PERMANENT_DRIVE_CONFIG.webhookUrl;
+      webhookUrl = sanitizeServerWebhook(webhookUrl);
       if (!folderId) folderId = PERMANENT_DRIVE_CONFIG.folderId;
 
       const fetchReq = await import('node-fetch').then(m => m.default);

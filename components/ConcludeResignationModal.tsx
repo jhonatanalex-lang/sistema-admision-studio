@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { Resignation, User } from '../types';
 import { logAuditEvent } from '../lib/auditLogger';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 
 export interface ConcludeResignationResult {
   resolutionNumber: string;
@@ -76,21 +77,15 @@ export const ConcludeResignationModal: React.FC<ConcludeResignationModalProps> =
 
       if (resFile) {
         const sanitizedName = resFile.name.replace(/[^a-zA-Z0-9.]/g, '_');
-        const fileName = `${Date.now()}-${sanitizedName}`;
-        const { error: uploadError } = await supabase.storage
-          .from('documentos')
-          .upload(`resoluciones/${fileName}`, resFile, {
-            contentType: 'application/pdf',
-            upsert: true
-          });
-
-        if (uploadError) throw uploadError;
-
-        const { data: urlData } = supabase.storage
-          .from('documentos')
-          .getPublicUrl(`resoluciones/${fileName}`);
-
-        finalUrl = urlData.publicUrl;
+        const cleanRes = resNumber.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+        const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, resFile, {
+          driveFileName: `RESOLUCION_RENUNCIA_${cleanRes || Date.now()}.pdf`,
+          supabasePath: `resoluciones/${Date.now()}-${sanitizedName}`
+        });
+        finalUrl = uploadRes.url;
+        if (uploadRes.source === 'supabase' && uploadRes.driveError) {
+          showNotice(`Subido a respaldo del sistema porque Drive falló (${uploadRes.driveError})`, 'warning');
+        }
       }
 
       const cleanResNumber = resNumber.trim().toUpperCase();

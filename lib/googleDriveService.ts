@@ -13,10 +13,25 @@ const STORAGE_KEY_CONFIG = 'unsaac_drive_outgoing_config';
 export const DEFAULT_DRIVE_CONFIG: DriveConfig = {
   folderUrl: 'https://drive.google.com/drive/folders/1_90qY33PZYA0o2bIrmaQVs-KuMjY0CuF',
   folderId: '1_90qY33PZYA0o2bIrmaQVs-KuMjY0CuF',
-  folderName: 'Expedientes de Salida - Admisión UNSAAC',
-  webhookUrl: 'https://script.google.com/macros/s/AKfycby2HWpuos2D4e-Vv3AkMJSbVA-6b-pHTWUSJL0IJRcEWUghjK2qlWb27jiYazQZl5RK/exec',
+  folderName: '00_EXPEDIENTES_FISICOS (Admisión UNSAAC)',
+  webhookUrl: 'https://script.google.com/macros/s/AKfycby7PuoTGpiONqb4AWfDk7abYx6oGFPW0MqpcwGOhFAOxdQ6bvfH39aQBDOWftS-GpDW/exec',
   autoUploadEnabled: true,
 };
+
+const DEPRECATED_WEBHOOK_TOKENS = [
+  'AKfycby2HWpuos2D4e-Vv3AkMJSbVA-6b-pHTWUSJL0IJRcEWUghjK2qlWb27jiYazQZl5RK',
+  'AKfycbwQ5O0ZHI_YwKgcxVTFZfctlGACzuIbEKH2Q6Iuqm_jtCUQIXNQYpcsxorTb2dRZ9Zz',
+  'AKfycbzRWEapxjBKB1ulgzM0-_hzK-C7cx8aBvz88SH1kfUjaZWqqGGdrmYGIzGe9NHqkupr8Q',
+];
+
+function resolveActiveWebhookUrl(candidate?: string | null): string {
+  const trimmed = (candidate || '').trim();
+  if (!trimmed) return DEFAULT_DRIVE_CONFIG.webhookUrl;
+  if (DEPRECATED_WEBHOOK_TOKENS.some((tok) => trimmed.includes(tok))) {
+    return DEFAULT_DRIVE_CONFIG.webhookUrl;
+  }
+  return trimmed;
+}
 
 /**
  * Extrae el ID de una carpeta de Google Drive a partir de una URL o texto.
@@ -149,14 +164,18 @@ export function getDriveConfig(): DriveConfig {
     const parsed = JSON.parse(raw);
     const folderUrl = (parsed.folderUrl && parsed.folderUrl.trim()) ? parsed.folderUrl.trim() : DEFAULT_DRIVE_CONFIG.folderUrl;
     const folderId = (parsed.folderId && parsed.folderId.trim()) ? parsed.folderId.trim() : (extractDriveFolderId(folderUrl) || DEFAULT_DRIVE_CONFIG.folderId);
-    const webhookUrl = (parsed.webhookUrl && parsed.webhookUrl.trim()) ? parsed.webhookUrl.trim() : DEFAULT_DRIVE_CONFIG.webhookUrl;
-    return {
+    const webhookUrl = resolveActiveWebhookUrl(parsed.webhookUrl);
+    const config: DriveConfig = {
       folderUrl,
       folderId,
       folderName: parsed.folderName || DEFAULT_DRIVE_CONFIG.folderName,
       webhookUrl,
       autoUploadEnabled: parsed.autoUploadEnabled !== false,
     };
+    if (parsed.webhookUrl && parsed.webhookUrl.trim() !== webhookUrl) {
+      safeStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(config));
+    }
+    return config;
   } catch {
     return { ...DEFAULT_DRIVE_CONFIG };
   }
@@ -179,8 +198,12 @@ export function saveDriveConfig(config: Partial<DriveConfig>): DriveConfig {
 
   safeStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(updated));
 
-  // Sincronizar en segundo plano con el servidor para que todos los usuarios y operadores compartan la configuración
-  if (typeof fetch !== 'undefined') {
+  // Sincronizar en segundo plano con el servidor solo cuando hay backend Express local
+  if (
+    typeof window !== 'undefined' &&
+    typeof fetch !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  ) {
     fetch('/api/drive-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -200,7 +223,11 @@ export function saveDriveConfig(config: Partial<DriveConfig>): DriveConfig {
  */
 export async function syncDriveConfigWithServer(): Promise<DriveConfig> {
   const local = getDriveConfig();
-  if (typeof fetch === 'undefined') return local;
+  if (typeof fetch === 'undefined' || typeof window === 'undefined') return local;
+
+  const isLocalExpress =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  if (!isLocalExpress) return local;
 
   try {
     // Si la máquina actual ya tiene enlaces configurados, los persiste en el servidor
@@ -218,11 +245,16 @@ export async function syncDriveConfigWithServer(): Promise<DriveConfig> {
     if (res && res.ok) {
       const serverConfig = await res.json();
       if (serverConfig && (serverConfig.webhookUrl || serverConfig.folderId)) {
-        safeStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(serverConfig));
+        const normalized: DriveConfig = {
+          ...DEFAULT_DRIVE_CONFIG,
+          ...serverConfig,
+          webhookUrl: resolveActiveWebhookUrl(serverConfig.webhookUrl),
+        };
+        safeStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(normalized));
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('drive-config-updated', { detail: serverConfig }));
+          window.dispatchEvent(new CustomEvent('drive-config-updated', { detail: normalized }));
         }
-        return serverConfig;
+        return normalized;
       }
     }
   } catch (e) {
@@ -239,9 +271,9 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Convierte un objeto File a Base64 string puro (sin el prefijo data:...;base64,).
+ * Convierte un objeto File o Blob a Base64 string puro (sin el prefijo data:...;base64,).
  */
-export function fileToBase64(file: File): Promise<string> {
+export function fileToBase64(file: File | Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -271,7 +303,7 @@ export interface DriveUploadResult {
  * Sube un archivo PDF directamente a la carpeta de Google Drive utilizando el conector Webhook institucional de Google Apps Script.
  */
 export async function uploadPdfToGoogleDrive(
-  file: File,
+  file: File | Blob,
   options?: {
     customFileName?: string;
     targetFolderId?: string;
@@ -280,7 +312,7 @@ export async function uploadPdfToGoogleDrive(
 ): Promise<DriveUploadResult> {
   const config = getDriveConfig();
   const folderId = (options?.targetFolderId || config.folderId).trim();
-  const webhookUrl = (options?.customWebhookUrl || config.webhookUrl).trim();
+  const webhookUrl = resolveActiveWebhookUrl(options?.customWebhookUrl || config.webhookUrl);
 
   if (!folderId && !webhookUrl) {
     return {
@@ -291,51 +323,54 @@ export async function uploadPdfToGoogleDrive(
 
   try {
     const base64Content = await fileToBase64(file);
-    const sanitizedName = (options?.customFileName || file.name)
+    const rawName = options?.customFileName || ('name' in file && file.name ? file.name : `DOCUMENTO_${Date.now()}.pdf`);
+    const sanitizedName = rawName
       .replace(/[^\w\s.-]/gi, '_')
       .trim();
     const finalFileName = sanitizedName.endsWith('.pdf') ? sanitizedName : `${sanitizedName}.pdf`;
 
-    // 1. Intentar primero a través del proxy backend (/api/drive-upload) para máxima estabilidad y evitar CORS del navegador
-    try {
-      const proxyRes = await fetch('/api/drive-upload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          webhookUrl,
-          folderId,
-          fileName: finalFileName,
-          mimeType: 'application/pdf',
-          fileBase64: base64Content,
-        }),
-      });
+    // 1. Usar proxy backend (/api/drive-upload) solo cuando corre en servidor Express local
+    const canUseLocalProxy =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-      let proxyErrorMessage = '';
-      if (proxyRes.ok) {
-        const proxyData = await proxyRes.json();
-        if (proxyData && proxyData.success) {
-          const finalViewUrl = formatDriveViewUrl(
-            proxyData.fileUrl || (proxyData.fileId ? `https://drive.google.com/file/d/${proxyData.fileId}/view` : '')
-          );
-          return {
-            success: true,
-            fileUrl: finalViewUrl,
-            fileId: proxyData.fileId,
-            fileName: proxyData.fileName || sanitizedName,
-          };
-        } else if (proxyData && proxyData.error) {
-          proxyErrorMessage = proxyData.error;
-          console.warn('Proxy de subida a Drive reportó error:', proxyData.error);
+    if (canUseLocalProxy) {
+      try {
+        const proxyRes = await fetch('/api/drive-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            webhookUrl,
+            folderId,
+            fileName: finalFileName,
+            mimeType: 'application/pdf',
+            fileBase64: base64Content,
+          }),
+        });
+
+        const ct = proxyRes.headers.get('content-type') || '';
+        if (proxyRes.ok && ct.includes('application/json')) {
+          const proxyData = await proxyRes.json();
+          if (proxyData && proxyData.success) {
+            const finalViewUrl = formatDriveViewUrl(
+              proxyData.fileUrl || (proxyData.fileId ? `https://drive.google.com/file/d/${proxyData.fileId}/view` : '')
+            );
+            return {
+              success: true,
+              fileUrl: finalViewUrl,
+              fileId: proxyData.fileId,
+              fileName: proxyData.fileName || finalFileName,
+            };
+          } else if (proxyData && proxyData.error) {
+            console.warn('Proxy de subida a Drive reportó error:', proxyData.error);
+          }
         }
-      } else {
-        const errJson = await proxyRes.json().catch(() => null);
-        proxyErrorMessage = errJson?.error || `Error del proxy HTTP ${proxyRes.status}`;
+      } catch (proxyErr: any) {
+        console.warn('Proxy de subida a Drive reportó aviso, reintentando directo:', proxyErr?.message);
       }
-    } catch (proxyErr: any) {
-      console.warn('Proxy de subida a Drive reportó aviso, reintentando directo si es necesario:', proxyErr?.message);
     }
 
-    // 2. Si no fue por proxy o falló la red interna, intentar directo a Google Apps Script
+    // 2. Envío directo a Google Apps Script (Netlify, Electron o fallback)
     if (webhookUrl) {
       const payload = {
         action: 'upload',
@@ -367,7 +402,7 @@ export async function uploadPdfToGoogleDrive(
           success: true,
           fileUrl: finalViewUrl,
           fileId: result.fileId,
-          fileName: result.fileName || sanitizedName,
+          fileName: result.fileName || finalFileName,
         };
       } else {
         return {
@@ -379,7 +414,7 @@ export async function uploadPdfToGoogleDrive(
 
     return {
       success: false,
-      error: 'No se pudo conectar con Google Drive ni a través del proxy ni de forma directa.',
+      error: 'No se pudo conectar con Google Drive.',
     };
   } catch (err: any) {
     console.error('Error al subir a Google Drive:', err);
@@ -388,6 +423,73 @@ export async function uploadPdfToGoogleDrive(
       error: err.message || 'Error de comunicación con el conector de Google Drive.',
     };
   }
+}
+
+/**
+ * Sube un archivo PDF priorizando Google Drive (si está activo) y usando Supabase Storage como respaldo automático.
+ */
+export async function uploadPdfToStorageWithDrivePriority(
+  supabaseClient: any,
+  fileOrBlob: File | Blob,
+  options: {
+    driveFileName: string;
+    supabaseBucket?: string;
+    supabasePath: string;
+  }
+): Promise<{
+  url: string;
+  source: 'drive' | 'supabase';
+  driveError?: string;
+}> {
+  const activeConfig = await syncDriveConfigWithServer();
+  let driveError: string | undefined;
+
+  if (activeConfig.autoUploadEnabled !== false && (activeConfig.webhookUrl || activeConfig.folderId)) {
+    const driveRes = await uploadPdfToGoogleDrive(fileOrBlob, {
+      customFileName: options.driveFileName,
+      targetFolderId: activeConfig.folderId,
+      customWebhookUrl: activeConfig.webhookUrl,
+    });
+
+    if (driveRes.success && driveRes.fileUrl) {
+      return {
+        url: driveRes.fileUrl,
+        source: 'drive',
+      };
+    }
+    driveError = driveRes.error;
+    console.warn('Subida a Google Drive no completada, usando respaldo Supabase:', driveError);
+  }
+
+  const bucket = options.supabaseBucket || 'documentos';
+  const { error: uploadError } = await supabaseClient.storage
+    .from(bucket)
+    .upload(options.supabasePath, fileOrBlob, {
+      contentType: 'application/pdf',
+      upsert: true,
+    });
+
+  if (uploadError) {
+    throw new Error(
+      driveError
+        ? `Drive falló (${driveError}) y el respaldo en Supabase también falló (${uploadError.message})`
+        : uploadError.message
+    );
+  }
+
+  const { data: urlData } = supabaseClient.storage
+    .from(bucket)
+    .getPublicUrl(options.supabasePath);
+
+  if (!urlData?.publicUrl) {
+    throw new Error('No se pudo obtener la URL pública del archivo guardado.');
+  }
+
+  return {
+    url: urlData.publicUrl,
+    source: 'supabase',
+    driveError,
+  };
 }
 
 /**
@@ -421,15 +523,31 @@ export async function testDriveWebhookHealth(
     if (response.ok) {
       const data = await response.json().catch(() => null);
       if (data && data.success) {
+        const folderTxt = String(data.folderName || '');
+        const hasAuthOrFolderError =
+          folderTxt.includes('Carpeta no encontrada') ||
+          folderTxt.includes('sin acceso') ||
+          folderTxt.includes('Exception:') ||
+          folderTxt.includes('Se requiere autorización') ||
+          folderTxt.includes('autorización');
+
+        if (hasAuthOrFolderError) {
+          return {
+            ok: false,
+            message: `El conector respondió (${latency}ms), pero Google Drive rechazó el acceso a la carpeta: ${folderTxt}`,
+            latency,
+          };
+        }
+
         return {
           ok: true,
-          message: `Conexión exitosa con Google Drive (${latency}ms). Carpeta detectada: ${data.folderName || 'Válida'}`,
+          message: `Conexión exitosa con Google Drive (${latency}ms). Carpeta detectada: ${folderTxt || 'Válida'}`,
           latency,
         };
       }
       return {
-        ok: true,
-        message: `Servicio en línea (${latency}ms). Respuesta recibida.`,
+        ok: false,
+        message: `Respuesta inesperada del conector (${latency}ms): ${data?.error || 'Sin confirmación'}`,
         latency,
       };
     }

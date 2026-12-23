@@ -5,6 +5,7 @@ import { VacancyReservationBatch, VacancyReservationDetail, Participant, User } 
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 
 type ViewMode = 'nueva' | 'historial' | 'padron';
 
@@ -1021,22 +1022,29 @@ export const VacancyReservation: React.FC<VacancyReservationProps> = ({ user, no
       
       setUploadingPdf(true);
       try {
-          const fileExt = file.name.split('.').pop();
+          const fileExt = file.name.split('.').pop() || 'pdf';
           const fileName = `reserva_${Date.now()}.${fileExt}`;
           const filePath = `resoluciones_reservas/${fileName}`;
+          const cleanRes = resNum.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
 
-          const { error: uploadError } = await supabase.storage
-              .from('documentos') 
-              .upload(filePath, file);
+          const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, file, {
+              driveFileName: `RESOLUCION_RESERVA_${cleanRes || Date.now()}.pdf`,
+              supabasePath: filePath
+          });
 
-          if (uploadError) throw uploadError;
-
-          const { data: { publicUrl } } = supabase.storage
-              .from('documentos')
-              .getPublicUrl(filePath);
-
-          setResPdf(publicUrl);
-          if (notify) notify("PDF subido correctamente", "success");
+          setResPdf(uploadRes.url);
+          if (notify) {
+              if (uploadRes.source === 'drive') {
+                  notify("PDF subido a Google Drive correctamente", "success");
+              } else {
+                  notify(
+                      uploadRes.driveError
+                          ? `Subido a respaldo del sistema (Drive falló: ${uploadRes.driveError})`
+                          : "PDF subido correctamente",
+                      uploadRes.driveError ? "warning" : "success"
+                  );
+              }
+          }
       } catch (err: any) {
           console.error(err);
           if (notify) notify("Error al subir PDF: " + err.message, "error");
@@ -1051,22 +1059,29 @@ export const VacancyReservation: React.FC<VacancyReservationProps> = ({ user, no
       
       setUploadingModPdf(true);
       try {
-          const fileExt = file.name.split('.').pop();
+          const fileExt = file.name.split('.').pop() || 'pdf';
           const fileName = `reserva_modif_${Date.now()}.${fileExt}`;
           const filePath = `resoluciones_reservas/${fileName}`;
+          const cleanModRes = modResNum.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
 
-          const { error: uploadError } = await supabase.storage
-              .from('documentos') 
-              .upload(filePath, file);
+          const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, file, {
+              driveFileName: `RESOLUCION_RESERVA_MODIF_${cleanModRes || Date.now()}.pdf`,
+              supabasePath: filePath
+          });
 
-          if (uploadError) throw uploadError;
-
-          const { data: { publicUrl } } = supabase.storage
-              .from('documentos')
-              .getPublicUrl(filePath);
-
-          setModResPdf(publicUrl);
-          if (notify) notify("PDF de 2da resolución modificatoria subido correctamente", "success");
+          setModResPdf(uploadRes.url);
+          if (notify) {
+              if (uploadRes.source === 'drive') {
+                  notify("PDF de 2da resolución modificatoria subido a Google Drive correctamente", "success");
+              } else {
+                  notify(
+                      uploadRes.driveError
+                          ? `Subido a respaldo del sistema (Drive falló: ${uploadRes.driveError})`
+                          : "PDF de 2da resolución modificatoria subido correctamente",
+                      uploadRes.driveError ? "warning" : "success"
+                  );
+              }
+          }
       } catch (err: any) {
           console.error(err);
           if (notify) notify("Error al subir PDF: " + err.message, "error");

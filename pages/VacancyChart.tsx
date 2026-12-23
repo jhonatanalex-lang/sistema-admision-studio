@@ -9,6 +9,7 @@ import html2canvas from 'html2canvas';
 
 import { VacancyAnalytics } from '../components/VacancyAnalytics';
 import { logVacancyAction } from '../lib/auditLogger';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 
 const splitTextIntoLines = (text: string, maxChars: number): string[] => {
   const words = text.split(' ');
@@ -684,18 +685,18 @@ export const VacancyChart: React.FC<{ user: User, notify: (msg: string, type?: T
     
     setIsImporting(true);
     try {
-      const fileExt = resolutionFile.name.split('.').pop();
+      const fileExt = resolutionFile.name.split('.').pop() || 'pdf';
       const fileName = `cuadro_${selectedCuadro.anio}_${Date.now()}.${fileExt}`;
-      
-      const { error: uploadError } = await supabase.storage
-          .from('documentos')
-          .upload(`resoluciones/${fileName}`, resolutionFile);
+      const cleanRes = closeForm.resolution_number.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
 
-      if (uploadError) throw uploadError;
-
-      const { data: urlData } = supabase.storage
-          .from('documentos')
-          .getPublicUrl(`resoluciones/${fileName}`);
+      const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, resolutionFile, {
+          driveFileName: `RESOLUCION_CUADRO_${selectedCuadro.anio}_${cleanRes || Date.now()}.pdf`,
+          supabasePath: `resoluciones/${fileName}`
+      });
+      const urlData = { publicUrl: uploadRes.url };
+      if (uploadRes.source === 'supabase' && uploadRes.driveError) {
+          notify(`Resolución guardada en respaldo porque Drive falló (${uploadRes.driveError})`, 'warning');
+      }
 
       // Create resolution record
       const isFeDeErratas = !!selectedCuadro.resolucion_id;

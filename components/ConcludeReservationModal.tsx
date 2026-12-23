@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { VacancyReservationBatch, User } from '../types';
 import { logAuditEvent } from '../lib/auditLogger';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 
 export interface ConcludeReservationResult {
   resolutionNumber: string;
@@ -79,23 +80,25 @@ export const ConcludeReservationModal: React.FC<ConcludeReservationModalProps> =
       const fileExt = file.name.split('.').pop() || 'pdf';
       const fileName = `reserva_${Date.now()}.${fileExt}`;
       const filePath = `resoluciones_reservas/${fileName}`;
+      const cleanRes = resNumber.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
 
-      const { error: uploadError } = await supabase.storage
-        .from('documentos')
-        .upload(filePath, file, {
-          contentType: 'application/pdf',
-          upsert: true
-        });
+      const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, file, {
+        driveFileName: `RESOLUCION_RESERVA_${cleanRes || Date.now()}.pdf`,
+        supabasePath: filePath
+      });
 
-      if (uploadError) throw uploadError;
-
-      const {
-        data: { publicUrl }
-      } = supabase.storage.from('documentos').getPublicUrl(filePath);
-
-      setResPdf(publicUrl);
+      setResPdf(uploadRes.url);
       setUploadedFileName(file.name);
-      showNotice('PDF de resolución subido correctamente', 'success');
+      if (uploadRes.source === 'drive') {
+        showNotice('PDF de resolución subido a Google Drive correctamente', 'success');
+      } else {
+        showNotice(
+          uploadRes.driveError
+            ? `Subido a respaldo del sistema (Drive falló: ${uploadRes.driveError})`
+            : 'PDF de resolución subido correctamente',
+          uploadRes.driveError ? 'warning' : 'success'
+        );
+      }
     } catch (err: any) {
       console.error(err);
       showNotice(`Error al subir PDF: ${err.message || 'Error desconocido'}`, 'error');

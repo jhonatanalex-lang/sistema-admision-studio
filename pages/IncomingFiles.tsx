@@ -17,12 +17,15 @@ import {
   CUSCO_DATE_REGEX
 } from '../lib/templateVerification';
 import { logAuditEvent, logOutgoingAction, logEmissionAction } from '../lib/auditLogger';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 import { DEFAULT_DESTINATIONS } from './OutgoingFiles';
 import {
   formatOutgoingDestination,
   formatOutgoingDocTitle,
   isSerializedJsonDestination,
-  parseOutgoingDestinationMeta
+  parseOutgoingDestinationMeta,
+  saveCustomOutgoingDestination,
+  buildOutgoingDestinationsCatalog
 } from '../lib/outgoingFormatters';
 
 
@@ -330,7 +333,9 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
   const [isEditingStudent, setIsEditingStudent] = useState(false);
   const [editedStudentName, setEditedStudentName] = useState('');
   const [isCustomOutgoingDestination, setIsCustomOutgoingDestination] = useState(false);
-  const [outgoingDestinationSuggestions, setOutgoingDestinationSuggestions] = useState<string[]>(DEFAULT_DESTINATIONS);
+  const [outgoingDestinationSuggestions, setOutgoingDestinationSuggestions] = useState<string[]>(() =>
+    buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS)
+  );
   const [outgoingDriveUrl, setOutgoingDriveUrl] = useState('');
   const [outgoingFile, setOutgoingFile] = useState<File | null>(null);
   const outgoingFileInputRef = useRef<HTMLInputElement>(null);
@@ -680,25 +685,10 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
       try {
           const { data } = await supabase.from('expedientes_salida').select('destination');
           if (data) {
-              const cleanDbDestinations = data
-                .map((item: any) => {
-                  const raw = typeof item.destination === 'string' ? item.destination.trim() : '';
-                  if (
-                    !raw ||
-                    raw === '-' ||
-                    isSerializedJsonDestination(raw) ||
-                    raw.includes('{') ||
-                    raw.includes('}') ||
-                    raw.toUpperCase().startsWith('ESTUDIANTE:') ||
-                    raw.toUpperCase().startsWith('TRÁMITE:') ||
-                    raw.length > 65
-                  ) {
-                    return null;
-                  }
-                  return raw.toUpperCase();
-                })
-                .filter(Boolean) as string[];
-              const uniqueDestinations = Array.from(new Set([...DEFAULT_DESTINATIONS, ...cleanDbDestinations])).sort((a, b) => a.localeCompare(b));
+              const uniqueDestinations = buildOutgoingDestinationsCatalog(
+                DEFAULT_DESTINATIONS,
+                data.map((item: any) => item.destination)
+              );
               setOutgoingDestinationSuggestions(uniqueDestinations);
           }
       } catch (err) {
@@ -1591,20 +1581,24 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
           
           if (outgoingFile) {
               const sanitizedName = outgoingFile.name.replace(/[^a-zA-Z0-9.]/g, '_');
-              const fileName = `${Date.now()}-${sanitizedName}`;
-              const { error: uploadError } = await supabase.storage
-                  .from('documentos')
-                  .upload(`salidas/${fileName}`, outgoingFile, {
-                      contentType: 'application/pdf',
-                      upsert: true
-                  });
+              const cleanDoc = outgoingDocNumber.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+              const driveName = `${outgoingDocType}_${cleanDoc}_${Date.now()}.pdf`;
+              const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, outgoingFile, {
+                  driveFileName: driveName,
+                  supabasePath: `salidas/${Date.now()}-${sanitizedName}`
+              });
+              publicUrl = uploadRes.url;
+              if (uploadRes.source === 'supabase' && uploadRes.driveError) {
+                  notify?.(`Salida guardada en respaldo porque Drive falló (${uploadRes.driveError})`, 'warning');
+              }
+          }
 
-              if (uploadError) throw uploadError;
-
-              const { data: urlData } = supabase.storage
-                  .from('documentos')
-                  .getPublicUrl(`salidas/${fileName}`);
-              publicUrl = urlData.publicUrl;
+          const cleanOutgoingDest = outgoingDestination.trim().toUpperCase();
+          if (cleanOutgoingDest && !DEFAULT_DESTINATIONS.includes(cleanOutgoingDest)) {
+            saveCustomOutgoingDestination(cleanOutgoingDest);
+            setOutgoingDestinationSuggestions(prev =>
+              buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS, [...prev, cleanOutgoingDest])
+            );
           }
 
           // 1. Register Outgoing
@@ -1613,7 +1607,7 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
               doc_number: outgoingDocNumber.trim(),
               ref_number: outgoingRefNumber.trim(),
               subject: outgoingSubject.trim().toUpperCase(),
-              destination: outgoingDestination.trim().toUpperCase(),
+              destination: cleanOutgoingDest,
               status: 'Pendiente',
               pdf_url: publicUrl
           };
@@ -2468,17 +2462,16 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
               finalPdfBlob = await generatePdfBlobFromElement(element);
           }
 
-          // 2. Upload to Supabase Storage
+          // 2. Upload to Google Drive (with automatic Supabase Storage fallback)
           const storagePath = `salidas/${Date.now()}_${filename}`;
-          const { error: uploadError } = await supabase.storage
-              .from('documentos')
-              .upload(storagePath, finalPdfBlob, { contentType: 'application/pdf' });
-          
-          if (uploadError) throw uploadError;
-
-          const { data: urlData } = supabase.storage
-              .from('documentos')
-              .getPublicUrl(storagePath);
+          const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, finalPdfBlob, {
+              driveFileName: `${Date.now()}_${filename}`,
+              supabasePath: storagePath
+          });
+          const urlData = { publicUrl: uploadRes.url };
+          if (uploadRes.source === 'supabase' && uploadRes.driveError && notify) {
+              notify(`Documento guardado en respaldo porque Drive falló (${uploadRes.driveError})`, 'warning');
+          }
 
           // 3. Update Status
           await supabase.from('expedientes').update({ status: 'Atendido' }).eq('number', fileToAttend.number);

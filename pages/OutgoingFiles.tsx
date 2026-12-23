@@ -12,7 +12,7 @@ import {
   isGoogleDriveUrl,
   formatDriveViewUrl,
   extractDriveFileId,
-  uploadPdfToGoogleDrive,
+  uploadPdfToStorageWithDrivePriority,
   buildDriveFolderUrl,
   syncDriveConfigWithServer
 } from '../lib/googleDriveService';
@@ -22,7 +22,9 @@ import {
   formatOutgoingDocTitle,
   extractOutgoingOfficeDestination,
   mergeOutgoingDestinationOffice,
-  parseOutgoingDestinationMeta
+  parseOutgoingDestinationMeta,
+  saveCustomOutgoingDestination,
+  buildOutgoingDestinationsCatalog
 } from '../lib/outgoingFormatters';
 
 export const DEFAULT_DESTINATIONS = [
@@ -98,7 +100,9 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
   const [destination, setDestination] = useState('');
   const [editingRawDestination, setEditingRawDestination] = useState<string | null>(null);
   const [editingStudentLabel, setEditingStudentLabel] = useState<string | null>(null);
-  const [destinationList, setDestinationList] = useState<string[]>(DEFAULT_DESTINATIONS);
+  const [destinationList, setDestinationList] = useState<string[]>(() =>
+    buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS)
+  );
   const [isCustomDestination, setIsCustomDestination] = useState(false);
   const [status, setStatus] = useState<'Pendiente' | 'Finalizado' | 'Observado' | 'Archivado'>('Pendiente');
   const [driveUrl, setDriveUrl] = useState('');
@@ -241,9 +245,12 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
         });
 
         setFiles(Array.from(groupedMap.values()));
-        
-        // Proteger el catálogo oficial de destinos para que no absorba textos libres arbitrarios de la BD
-        setDestinationList(DEFAULT_DESTINATIONS);
+
+        // Combinar catálogo oficial, oficinas personalizadas guardadas y destinos limpios registrados en BD
+        const dbDestinations = data.map((item: any) => item.destination);
+        setDestinationList(prev =>
+          buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS, [...prev, ...dbDestinations])
+        );
       }
     } catch (err) { console.error(err); } finally { setLoading(false); }
   };
@@ -281,60 +288,21 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
               const cleanType = docType.trim().toUpperCase();
               const sanitizedName = `${cleanType}_${cleanDocNo}_${Date.now()}.pdf`;
 
-              let activeConfig = driveConfig;
-              if (!activeConfig.folderId || !activeConfig.webhookUrl) {
-                  activeConfig = await syncDriveConfigWithServer();
+              setUploadProgressText('Subiendo documento a Google Drive...');
+              const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, selectedFile, {
+                  driveFileName: sanitizedName,
+                  supabasePath: `salidas/${sanitizedName}`
+              });
+
+              publicUrl = uploadRes.url;
+              if (uploadRes.source === 'drive') {
+                  setUploadProgressText('Documento archivado en Google Drive. Registrando salida...');
+              } else if (uploadRes.driveError) {
+                  setUploadProgressText('Guardado en respaldo del sistema (Drive no disponible)...');
+                  notify?.(`Aviso: se guardó en respaldo del sistema porque Drive falló (${uploadRes.driveError})`, 'info');
               }
 
-              let uploadSuccess = false;
-
-              // 1. Intento de subida a Google Drive mediante conector institucional
-              if (activeConfig.webhookUrl || activeConfig.folderId) {
-                  try {
-                      setUploadProgressText('Guardando documento en Google Drive...');
-                      const driveRes = await uploadPdfToGoogleDrive(selectedFile, {
-                          customFileName: sanitizedName,
-                          targetFolderId: activeConfig.folderId,
-                          customWebhookUrl: activeConfig.webhookUrl
-                      });
-
-                      if (driveRes.success && driveRes.fileUrl) {
-                          publicUrl = driveRes.fileUrl;
-                          uploadSuccess = true;
-                          setUploadProgressText('Documento archivado en Google Drive. Registrando salida...');
-                      } else {
-                          console.warn('Subida a Google Drive no completada:', driveRes.error);
-                      }
-                  } catch (driveErr) {
-                      console.warn('Excepción al conectar con Google Drive:', driveErr);
-                  }
-              }
-
-              // 2. Respaldo automático en Supabase Storage para que el registro nunca se bloquee
-              if (!uploadSuccess) {
-                  setUploadProgressText('Guardando respaldo del documento en almacenamiento del sistema...');
-                  try {
-                      const { error: uploadError } = await supabase.storage
-                          .from('documentos')
-                          .upload(`salidas/${sanitizedName}`, selectedFile, { upsert: true });
-
-                      if (!uploadError) {
-                          const { data: urlData } = supabase.storage
-                              .from('documentos')
-                              .getPublicUrl(`salidas/${sanitizedName}`);
-                          if (urlData?.publicUrl) {
-                              publicUrl = urlData.publicUrl;
-                              uploadSuccess = true;
-                          }
-                      } else {
-                          console.warn('Supabase storage error:', uploadError);
-                      }
-                  } catch (storageErr) {
-                      console.warn('Excepción en storage de respaldo:', storageErr);
-                  }
-              }
-
-              if (!uploadSuccess && !publicUrl) {
+              if (!publicUrl) {
                   throw new Error('No se pudo subir el archivo PDF adjunto. Verifique su conexión y vuelva a intentarlo.');
               }
           }
@@ -345,6 +313,12 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
           };
 
           const cleanDestination = destination.trim().toUpperCase() || 'UNIDAD DE ADMISIÓN';
+
+          // Persistir oficina personalizada si el usuario ingresó o seleccionó un destino nuevo
+          if (destination.trim() && !DEFAULT_DESTINATIONS.includes(cleanDestination)) {
+              saveCustomOutgoingDestination(cleanDestination);
+              setDestinationList(prev => buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS, [...prev, cleanDestination]));
+          }
 
           if (editingId) {
               const persistedDestination = mergeOutgoingDestinationOffice(editingRawDestination, cleanDestination);
@@ -420,7 +394,6 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
       setEditingRawDestination(null);
       setEditingStudentLabel(null);
       setIsCustomDestination(false);
-      setDestinationList(DEFAULT_DESTINATIONS);
       setStatus('Pendiente'); 
       setDriveUrl(''); 
       setSelectedFile(null);
@@ -449,11 +422,11 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
 
       const dest = extractOutgoingOfficeDestination(rawDest);
       setDestination(dest);
-      if (dest && !DEFAULT_DESTINATIONS.includes(dest)) {
+      if (dest && !destinationList.includes(dest)) {
           if (isAdmin) {
               setIsCustomDestination(true);
           } else {
-              setDestinationList(prev => prev.includes(dest) ? prev : [...prev, dest].sort((a, b) => a.localeCompare(b)));
+              setDestinationList(prev => buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS, [...prev, dest]));
               setIsCustomDestination(false);
           }
       } else {
@@ -776,16 +749,42 @@ export const OutgoingFiles: React.FC<{ user: User; notify?: (message: string, ty
                                           Volver a la lista oficial
                                       </button>
                                   </div>
-                                  <div className="relative flex items-center">
+                                  <div className="relative flex items-center gap-2">
                                       <input 
                                           type="text" 
                                           value={destination} 
                                           onChange={e => setDestination(e.target.value.toUpperCase())} 
-                                          className="w-full h-11 sm:h-12 px-3.5 sm:px-4 rounded-xl border-2 border-primary/40 bg-primary/5 text-xs sm:text-sm font-bold uppercase focus:bg-white focus:border-primary outline-none transition-all" 
+                                          className="flex-1 h-11 sm:h-12 px-3.5 sm:px-4 rounded-xl border-2 border-primary/40 bg-primary/5 text-xs sm:text-sm font-bold uppercase focus:bg-white focus:border-primary outline-none transition-all" 
                                           placeholder="ESCRIBA EL NOMBRE OFICIAL DE LA NUEVA OFICINA..." 
                                           autoFocus
                                       />
+                                      <button
+                                          type="button"
+                                          onClick={() => {
+                                              const cleanNewDest = destination.trim().toUpperCase();
+                                              if (!cleanNewDest) {
+                                                  setModalError('Escriba el nombre de la oficina antes de agregarla a la lista.');
+                                                  return;
+                                              }
+                                              saveCustomOutgoingDestination(cleanNewDest);
+                                              setDestinationList(prev =>
+                                                  buildOutgoingDestinationsCatalog(DEFAULT_DESTINATIONS, [...prev, cleanNewDest])
+                                              );
+                                              setDestination(cleanNewDest);
+                                              setIsCustomDestination(false);
+                                              setModalError(null);
+                                              if (notify) notify(`Oficina "${cleanNewDest}" guardada en la lista de destinos`, 'success');
+                                          }}
+                                          className="h-11 sm:h-12 px-3.5 rounded-xl bg-primary text-white text-[11px] font-black uppercase tracking-wide hover:bg-primary/90 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
+                                          title="Guardar oficina permanentemente en el desplegable"
+                                      >
+                                          <span className="material-symbols-outlined text-[16px]">bookmark_add</span>
+                                          Guardar en lista
+                                      </button>
                                   </div>
+                                  <p className="text-[10px] text-slate-500 font-medium">
+                                      La nueva oficina se guardará permanentemente en el catálogo desplegable para futuros expedientes.
+                                  </p>
                               </div>
                           )
                       )}

@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { Resolution, User } from '../types';
 import Papa from 'papaparse';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 
 export const Resolutions: React.FC<{ user: User }> = ({ user }) => {
   const [resolutions, setResolutions] = useState<Resolution[]>([]);
@@ -53,22 +54,14 @@ export const Resolutions: React.FC<{ user: User }> = ({ user }) => {
 
       try {
           if (selectedFile) {
-              const fileExt = selectedFile.name.split('.').pop();
+              const fileExt = selectedFile.name.split('.').pop() || 'pdf';
               const fileName = `res_${Date.now()}.${fileExt}`;
-              const { error: uploadError } = await supabase.storage
-                  .from('documentos')
-                  .upload(`resoluciones/${fileName}`, selectedFile, {
-                      contentType: 'application/pdf',
-                      upsert: true
-                  });
-              
-              if (uploadError) throw uploadError;
-              
-              const { data: urlData } = supabase.storage
-                  .from('documentos')
-                  .getPublicUrl(`resoluciones/${fileName}`);
-                  
-              finalPdfUrl = urlData.publicUrl;
+              const cleanNum = number.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+              const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, selectedFile, {
+                  driveFileName: `RESOLUCION_${cleanNum || Date.now()}.pdf`,
+                  supabasePath: `resoluciones/${fileName}`
+              });
+              finalPdfUrl = uploadRes.url;
           }
 
           const payload: any = { number, date, subject: subject.toUpperCase(), pdf_url: finalPdfUrl, parent_id: parentId };

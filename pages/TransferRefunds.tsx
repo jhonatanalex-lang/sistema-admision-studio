@@ -9,6 +9,7 @@ import {
   extractOutgoingOfficeDestination,
   mergeOutgoingDestinationOffice
 } from '../lib/outgoingFormatters';
+import { uploadPdfToStorageWithDrivePriority } from '../lib/googleDriveService';
 
 const ITEMS_PER_PAGE = 50;
 
@@ -202,20 +203,12 @@ export const TransferRefunds: React.FC<{ user: User }> = ({ user }) => {
           
           if (expedienteFile) {
               const sanitizedName = expedienteFile.name.replace(/[^a-zA-Z0-9.]/g, '_');
-              const fileName = `${Date.now()}-${sanitizedName}`;
-              const { error: uploadError } = await supabase.storage
-                  .from('documentos')
-                  .upload(`salidas/${fileName}`, expedienteFile, {
-                      contentType: 'application/pdf',
-                      upsert: true
-                  });
-
-              if (uploadError) throw uploadError;
-
-              const { data: urlData } = supabase.storage
-                  .from('documentos')
-                  .getPublicUrl(`salidas/${fileName}`);
-              publicUrl = urlData.publicUrl;
+              const cleanBlk = selectedBlockForExpediente.replace(/[^a-zA-Z0-9_-]/g, '_');
+              const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, expedienteFile, {
+                  driveFileName: `EXP_DEVOLUCION_${cleanBlk}_${Date.now()}.pdf`,
+                  supabasePath: `salidas/${Date.now()}-${sanitizedName}`
+              });
+              publicUrl = uploadRes.url;
           }
 
           const persistedDestination = mergeOutgoingDestinationOffice(
@@ -685,21 +678,12 @@ export const TransferRefunds: React.FC<{ user: User }> = ({ user }) => {
 
           if (resolutionFile) {
               const sanitizedName = resolutionFile.name.replace(/[^a-zA-Z0-9.]/g, '_');
-              const fileName = `${Date.now()}-${sanitizedName}`;
-              const { error: uploadError } = await supabase.storage
-                  .from('documentos')
-                  .upload(`resoluciones/${fileName}`, resolutionFile, {
-                      contentType: 'application/pdf',
-                      upsert: true
-                  });
-
-              if (uploadError) throw uploadError;
-
-              const { data: urlData } = supabase.storage
-                  .from('documentos')
-                  .getPublicUrl(`resoluciones/${fileName}`);
-              
-              finalUrl = urlData.publicUrl;
+              const cleanResNum = resolutionNumber.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+              const uploadRes = await uploadPdfToStorageWithDrivePriority(supabase, resolutionFile, {
+                  driveFileName: `RESOLUCION_DEVOLUCION_${cleanResNum || Date.now()}.pdf`,
+                  supabasePath: `resoluciones/${Date.now()}-${sanitizedName}`
+              });
+              finalUrl = uploadRes.url;
           }
           
           // Update all students in this block to 'Finalizado' and save resolution URL, number and date

@@ -245,3 +245,115 @@ export const formatOutgoingDocTitle = (docType?: string | null, docNumber?: stri
 
   return `${t} ${n}`;
 };
+
+const CUSTOM_OUTGOING_DESTINATIONS_KEY = 'unsaac_custom_outgoing_destinations';
+
+/**
+ * Normaliza y valida un nombre de oficina de destino evitando absorber JSON crudo,
+ * etiquetas de estudiante o textos libres arbitrarios de la base de datos.
+ */
+export const sanitizeOutgoingOfficeName = (raw?: string | null): string | null => {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '-') return null;
+
+  let candidate = trimmed;
+  if (isSerializedJsonDestination(trimmed)) {
+    const meta = parseOutgoingDestinationMeta(trimmed);
+    const office = (meta?.destino_oficina || '').trim();
+    if (!office) return null;
+    candidate = office;
+  }
+
+  const upper = candidate.toUpperCase();
+  if (
+    !upper ||
+    upper === '-' ||
+    upper.includes('{') ||
+    upper.includes('}') ||
+    upper.includes('•') ||
+    upper.startsWith('ESTUDIANTE:') ||
+    upper.startsWith('TRÁMITE:') ||
+    upper.startsWith('TRAMITE:') ||
+    upper.startsWith('CONSTANCIA') ||
+    upper.length > 80
+  ) {
+    return null;
+  }
+
+  return upper;
+};
+
+/**
+ * Recupera las oficinas personalizadas guardadas localmente por el administrador.
+ */
+export const getStoredCustomOutgoingDestinations = (): string[] => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(CUSTOM_OUTGOING_DESTINATIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map(item => sanitizeOutgoingOfficeName(typeof item === 'string' ? item : String(item || '')))
+          .filter(Boolean) as string[]
+      )
+    );
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Guarda de forma persistente una nueva oficina personalizada en el catálogo local.
+ */
+export const saveCustomOutgoingDestination = (officeName?: string | null): string[] => {
+  const clean = sanitizeOutgoingOfficeName(officeName);
+  const existing = getStoredCustomOutgoingDestinations();
+  if (!clean || existing.includes(clean)) return existing;
+
+  const updated = [...existing, clean].sort((a, b) => a.localeCompare(b, 'es'));
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CUSTOM_OUTGOING_DESTINATIONS_KEY, JSON.stringify(updated));
+    }
+  } catch {
+    // Ignorar si el almacenamiento local está bloqueado
+  }
+  return updated;
+};
+
+/**
+ * Construye el catálogo unificado y ordenado de oficinas de destino combinando
+ * el catálogo base, los destinos guardados localmente y los destinos limpios de la BD.
+ */
+export const buildOutgoingDestinationsCatalog = (
+  defaultDestinations: string[],
+  rawDestinations: (string | null | undefined)[] = []
+): string[] => {
+  const combined = new Set<string>();
+
+  for (const item of defaultDestinations) {
+    const clean = sanitizeOutgoingOfficeName(item);
+    if (clean) combined.add(clean);
+  }
+
+  for (const item of getStoredCustomOutgoingDestinations()) {
+    combined.add(item);
+  }
+
+  for (const item of rawDestinations) {
+    const clean = sanitizeOutgoingOfficeName(item);
+    if (clean) combined.add(clean);
+  }
+
+  const hasOtros = combined.has('OTROS');
+  combined.delete('OTROS');
+
+  const sorted = Array.from(combined).sort((a, b) => a.localeCompare(b, 'es'));
+  if (hasOtros) sorted.push('OTROS');
+  return sorted;
+};
+
