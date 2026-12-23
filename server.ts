@@ -1124,10 +1124,10 @@ async function startServer() {
       const supabase = createClient(supabaseUrl, supabaseKey);
       let successCount = 0;
       for (const item of updates) {
-        const { dni, omerito, codigo_carrera, semestre } = item;
+        const { dni, omerito, codigo_carrera, semestre, modalidad } = item;
         if (!dni || !omerito || !semestre) continue;
-        // Actualizar OMERITO y codigo_carrera
-        const { error } = await supabase
+        // Actualizar OMERITO y codigo_carrera filtrando también por MODALIDAD si viene informada
+        let updQuery = supabase
           .from('participantes')
           .update({
             OMERITO: omerito,
@@ -1135,6 +1135,10 @@ async function startServer() {
           })
           .eq('CODPOSTULANTE', dni)
           .eq('SEMESTRE', semestre);
+        if (modalidad) {
+          updQuery = updQuery.eq('MODALIDAD', modalidad);
+        }
+        const { error } = await updQuery;
         if (!error) {
           successCount++;
         } else {

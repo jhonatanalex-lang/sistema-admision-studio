@@ -747,7 +747,11 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
       let targetModIds = [modId];
       if (currentMod) {
         const peerModIds = allModalidades
-          .filter(m => m.nombre === currentMod.nombre && m.cuadro_id === currentMod.cuadro_id)
+          .filter(m =>
+            m.nombre === currentMod.nombre &&
+            m.cuadro_id === currentMod.cuadro_id &&
+            (!currentMod.semestre || !m.semestre || m.semestre === currentMod.semestre)
+          )
           .map(m => m.id);
         targetModIds = Array.from(new Set([...targetModIds, ...peerModIds]));
       }
@@ -774,49 +778,29 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
         setAdjudicadosList([]);
         return;
       }
-      const normName = (s: string) => (s || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[\s_-]+/g, " ").trim();
+      const normName = (s: string) => (s || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const targetNorm = normName(currentMod.nombre);
 
-      // Consultar adjudicacion_ranking
-      const { data: adjRank } = await supabase
+      // Consultar adjudicacion_ranking filtrando estrictamente por la modalidad exacta
+      let list: any[] = [];
+      const { data: exactAdjRank } = await supabase
         .from("adjudicacion_ranking")
         .select("*")
+        .eq("modalidad", currentMod.nombre)
         .not("escuela_adjudicada", "is", null);
 
-      let list: any[] = [];
-      if (adjRank) {
-        list = adjRank.filter(r => {
-          const rNorm = normName(r.modalidad || '');
-          return rNorm === targetNorm || rNorm.includes(targetNorm) || targetNorm.includes(rNorm);
-        });
-      }
-
-      // Consultar la tabla de participantes por si ya fue migrado
-      const { data: partData } = await supabase
-        .from("participantes")
-        .select("*")
-        .ilike("OBSERVACION", "%ADJUDICA%");
-
-      if (partData) {
-        const partMatched = partData.filter(p => {
-          const pNorm = normName(p.MODALIDAD || '');
-          return pNorm === targetNorm || pNorm.includes(targetNorm) || targetNorm.includes(pNorm);
-        });
-
-        partMatched.forEach(p => {
-          const doc = String(p.CODPOSTULANTE || '').trim();
-          if (doc && !list.some(x => String(x.dni).trim() === doc)) {
-            list.push({
-              dni: doc,
-              nombre: p.NOMBRE || '',
-              nota: p.NOTA || 0,
-              orden_merito: p.OMERITO || '--',
-              escuela_adjudicada: p.CARRERA || '',
-              modalidad: p.MODALIDAD,
-              area: ''
-            });
-          }
-        });
+      if (exactAdjRank && exactAdjRank.length > 0) {
+        list = exactAdjRank;
+      } else {
+        const flexPattern = currentMod.nombre.trim().replace(/[\s_-]+/g, "%");
+        const { data: flexAdjRank } = await supabase
+          .from("adjudicacion_ranking")
+          .select("*")
+          .ilike("modalidad", flexPattern)
+          .not("escuela_adjudicada", "is", null);
+        if (flexAdjRank) {
+          list = flexAdjRank.filter(r => normName(r.modalidad || '') === targetNorm);
+        }
       }
 
       setAdjudicadosList(list);
@@ -1069,8 +1053,12 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
   }, [csvData]);
 
   // --- Dynamic Normalization and Mapping ---
+  const baseNormalizedCsvData = useMemo(() => {
+    return (csvData || []).map(row => normalizeRow(row, escuelas));
+  }, [csvData, escuelas]);
+
   const normalizedCsvData = useMemo(() => {
-    const baseRows = (csvData || []).map(row => normalizeRow(row, escuelas));
+    const baseRows = baseNormalizedCsvData;
     if (!adjudicadosList || adjudicadosList.length === 0) {
       return baseRows;
     }
@@ -1092,6 +1080,9 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
       if (doc && baseDniMap.has(doc)) {
         const existingIdx = baseDniMap.get(doc)!;
         const existingRow = mergedRows[existingIdx];
+        if (isAdmittedRow(existingRow) && !existingRow.isAdjudicado) {
+          return;
+        }
         
         mergedRows[existingIdx] = {
           ...existingRow,
@@ -1119,7 +1110,7 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
     });
 
     return mergedRows;
-  }, [csvData, escuelas, adjudicadosList]);
+  }, [baseNormalizedCsvData, escuelas, adjudicadosList]);
 
   // Mapas de consulta cruzada rápida por DNI
   const pagosMap = useMemo(() => {
@@ -1607,7 +1598,7 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
 
     const normalizeString = (s: string) => {
       if (!s) return '';
-      return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/[\s_-]+/g, ' ');
+      return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     };
 
     const currentMod = allModalidades.find(m => m.id === selectedModalidad) || modalidades.find(m => m.id === selectedModalidad);
@@ -1625,7 +1616,7 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
 
     const normalizedCurrentModName = normalizeString(currentModName);
 
-    // Layer 1: Gather peer modalities in cv_modalidades that are highly similar by name
+    // Layer 1: Gather peer modalities in cv_modalidades matching the exact normalized modality name and semester
     let peerModIds: string[] = [];
     if (selectedModalidad) {
       peerModIds.push(selectedModalidad);
@@ -1633,10 +1624,11 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
     if (currentModName) {
       const siblingMods = allModalidades.filter(m => {
         const mNorm = normalizeString(m.nombre);
-        return mNorm === normalizedCurrentModName || mNorm.includes(normalizedCurrentModName) || normalizedCurrentModName.includes(mNorm);
+        if (mNorm !== normalizedCurrentModName) return false;
+        if (currentMod?.semestre && m.semestre && m.semestre !== currentMod.semestre) return false;
+        return true;
       });
       
-      // Prioritize peer modalities in the same Cuadro, then expand to any Cuadro
       const sameCuadroSiblings = siblingMods.filter(m => m.cuadro_id === currentMod?.cuadro_id);
       const selectedSiblings = sameCuadroSiblings.length > 0 ? sameCuadroSiblings : siblingMods;
       selectedSiblings.forEach(m => {
@@ -1651,16 +1643,17 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
     filteredVacantes.forEach(v => {
       const escuela = escuelas.find(e => e.id === v.escuela_id);
       if (escuela) {
-        // Use the maximum value in case of multiple matches
         map[escuela.codigo_carrera] = Math.max(map[escuela.codigo_carrera] || 0, v.cantidad);
       }
     });
 
-    // Layer 2: Also extract and merge from adjudicacion_vacantes table for absolute robust fallback
-    if (currentModName && adjudicacionVacantes && adjudicacionVacantes.length > 0) {
+    // Layer 2: Only fallback to adjudicacion_vacantes when cv_vacantes has 0 vacancies for this modality,
+    // and strictly match the exact normalized modality name (never substring .includes)
+    const cvTotalSum = Object.values(map).reduce((a, b) => a + b, 0);
+    if (cvTotalSum === 0 && currentModName && adjudicacionVacantes && adjudicacionVacantes.length > 0) {
       const relatedAdjVacs = adjudicacionVacantes.filter(av => {
         const avNorm = normalizeString(av.modalidad || '');
-        return avNorm === normalizedCurrentModName || avNorm.includes(normalizedCurrentModName) || normalizedCurrentModName.includes(avNorm);
+        return avNorm === normalizedCurrentModName;
       });
 
       relatedAdjVacs.forEach(av => {
@@ -1669,36 +1662,6 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
           map[escuela.codigo_carrera] = Math.max(map[escuela.codigo_carrera] || 0, av.vacantes_totales || 0);
         }
       });
-    }
-
-    // LAST RESORT FALLBACK: If total vacancies sum up to 0, but we have vacantes or adjudicacion_vacantes
-    // in the selected Cuadro, use those to prevent showing 0 everywhere!
-    const totalSum = Object.values(map).reduce((a, b) => a + b, 0);
-    if (totalSum === 0) {
-      // Attempt to search vacantes from the same Cuadro selecting any modality belonging to it
-      if (selectedCuadro) {
-        const cuadroMods = allModalidades.filter(m => m.cuadro_id === selectedCuadro).map(m => m.id);
-        const fallbackVacs = vacantes.filter(v => cuadroMods.includes(v.modalidad_id));
-        if (fallbackVacs.length > 0) {
-          fallbackVacs.forEach(v => {
-            const escuela = escuelas.find(e => e.id === v.escuela_id);
-            if (escuela) {
-              map[escuela.codigo_carrera] = Math.max(map[escuela.codigo_carrera] || 0, v.cantidad);
-            }
-          });
-        }
-      }
-      
-      // If still 0, merge from adjudicacion_vacantes in general
-      const finalSum = Object.values(map).reduce((a, b) => a + b, 0);
-      if (finalSum === 0 && adjudicacionVacantes && adjudicacionVacantes.length > 0) {
-        adjudicacionVacantes.forEach(av => {
-          const escuela = findSchool(av.escuela || '', escuelas);
-          if (escuela) {
-            map[escuela.codigo_carrera] = Math.max(map[escuela.codigo_carrera] || 0, av.vacantes_totales || 0);
-          }
-        });
-      }
     }
 
     return map;
@@ -3323,7 +3286,8 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
           dni: ing.NroDocumento || ing.alumno,
           omerito: localPuesto ? localPuesto.toString() : (ing.POS || ''),
           codigo_carrera: ing.CarreraIngreso,
-          semestre: selectedSemestre
+          semestre: selectedSemestre,
+          modalidad: currentModalityName
         };
       });
 
@@ -3355,9 +3319,9 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
         if (!chunkSuccess) {
           let cCount = 0;
           for (const item of chunk) {
-            const { dni, omerito, codigo_carrera, semestre } = item;
+            const { dni, omerito, codigo_carrera, semestre, modalidad } = item;
             if (!dni || !omerito || !semestre) continue;
-            const { error: upErr } = await supabase
+            let updQuery = supabase
               .from('participantes')
               .update({
                 OMERITO: omerito,
@@ -3365,6 +3329,10 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
               })
               .eq('CODPOSTULANTE', dni)
               .eq('SEMESTRE', semestre);
+            if (modalidad) {
+              updQuery = updQuery.eq('MODALIDAD', modalidad);
+            }
+            const { error: upErr } = await updQuery;
             if (!upErr) cCount++;
           }
           totalUpdatedCount += cCount;
@@ -3411,28 +3379,48 @@ export const ApplicantPreReview: React.FC<ApplicantPreReviewProps> = ({ user, no
       // Limpiar datos previos en las tablas de adjudicación para evitar duplicaciones
       await supabase.from('adjudicacion_ranking').delete().eq('modalidad', modalidad.nombre);
       await supabase.from('adjudicacion_vacantes').delete().eq('modalidad', modalidad.nombre);
-      // 1. Migrar Ranking a 'adjudicacion_ranking'
-      if (rankingData.length > 0) {
-        const rankingPayload = rankingData.map(row => ({
-          orden_merito: row.orden_merito,
-          dni: row.dni,
-          nombre: row.nombre,
-          area: row.area,
-          nota: parseFloat(row.nota) || 0,
+      // 1. Calcular Ranking limpio desde baseNormalizedCsvData (sin mezclar adjudicados previos)
+      const pureRanking = baseNormalizedCsvData
+        .filter(row => {
+          if (!row) return false;
+          if (row.OBSERVACION?.toUpperCase().includes('INGRESANTE')) return false;
+          const n = parseFloat(row.Nota);
+          return !isNaN(n) && n >= 9;
+        })
+        .map(row => ({ row, parsedNota: parseFloat(row.Nota) || 0 }))
+        .sort((a, b) => {
+          if (b.parsedNota !== a.parsedNota) return b.parsedNota - a.parsedNota;
+          return (a.row.nombre || '').localeCompare(b.row.nombre || '');
+        })
+        .map((item, idx) => ({
+          orden_merito: idx + 1,
+          dni: item.row.NroDocumento || '',
+          nombre: item.row.nombre || '',
+          area: item.row.grupo || '',
+          nota: parseFloat(item.row.Nota) || 0,
           modalidad: modalidad.nombre,
           estado_asistencia: false
         }));
-        const { error: rankErr } = await supabase.from('adjudicacion_ranking').insert(rankingPayload);
-        if (rankErr) throw new Error(`Error insertando ranking: ${rankErr.message}`);
+      if (pureRanking.length > 0) {
+        for (let i = 0; i < pureRanking.length; i += 500) {
+          const chunk = pureRanking.slice(i, i + 500);
+          const { error: rankErr } = await supabase.from('adjudicacion_ranking').insert(chunk);
+          if (rankErr) throw new Error(`Error insertando ranking: ${rankErr.message}`);
+        }
       }
-      // 2. Migrar Vacantes Sobrantes a 'adjudicacion_vacantes'
-      const leftoverVacancies = coberturaRows.filter(row => row.difference > 0);
-      if (leftoverVacancies.length > 0) {
-        const vacanciesPayload = leftoverVacancies.map(row => ({
+      // 2. Migrar Vacantes Sobrantes a 'adjudicacion_vacantes' descontando SOLO ingresantes directos del examen
+      const pureLeftoverVacancies = coberturaRows
+        .map(row => ({
+          ...row,
+          pureDifference: (row.vacancies || 0) - (row.admittedDirect || 0)
+        }))
+        .filter(row => row.pureDifference > 0);
+      if (pureLeftoverVacancies.length > 0) {
+        const vacanciesPayload = pureLeftoverVacancies.map(row => ({
           escuela: row.schoolName,
           area: row.area,
-          vacantes_totales: row.difference,
-          vacantes_disponibles: row.difference,
+          vacantes_totales: row.pureDifference,
+          vacantes_disponibles: row.pureDifference,
           modalidad: modalidad.nombre
         }));
         const { error: vacErr } = await supabase.from('adjudicacion_vacantes').insert(vacanciesPayload);

@@ -85,9 +85,26 @@ const normalizeProcessName = (s?: string | null): string =>
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .toLowerCase()
-        .replace(/[\s_-]+/g, " ")
+        .replace(/[^a-z0-9]+/g, " ")
         .trim()
     : "";
+
+const fetchAllSupabaseRows = async (
+  buildQuery: (from: number, to: number) => PromiseLike<{ data: any[] | null; error: any }>
+) => {
+  const all: any[] = [];
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    const { data, error } = await buildQuery(from, from + pageSize - 1);
+    if (error) return { data: all.length > 0 ? all : null, error };
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+  return { data: all, error: null };
+};
 
 const isPreRevisionAdmittedCondition = (
   cond?: string | null,
@@ -170,31 +187,15 @@ const getGroupedProcesses = (
 ): GroupedProcesses => {
   const groups: GroupedProcesses = {};
 
-  const normName = (s: string) =>
-    s
-      ? s
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .toLowerCase()
-          .replace(/[\s_-]+/g, " ")
-          .trim()
-      : "";
+  const normName = (s: string) => normalizeProcessName(s);
 
   processList.forEach((name) => {
     const targetNorm = normName(name);
 
-    // 1. Filter matching modalities from DB
-    let candidates = allModalidades.filter(
+    // 1. Filter matching modalities from DB strictly by exact normalized modality name
+    const candidates = allModalidades.filter(
       (m) => normName(m.nombre) === targetNorm
     );
-
-    if (candidates.length === 0) {
-      candidates = allModalidades.filter((m) => {
-        const mNorm = normName(m.nombre);
-        if (!mNorm) return false;
-        return mNorm.includes(targetNorm) || targetNorm.includes(mNorm);
-      });
-    }
 
     // Sort candidates:
     // a. Modalities with pre-revisions in cv_vacantes first
@@ -517,10 +518,27 @@ export default function Adjudication() {
         return;
       }
       try {
-        const { count, error } = await supabase
+        const targetNorm = normalizeProcessName(activeProcessName);
+        const candidates = (allModalidadesDb || [])
+          .filter((m: any) => normalizeProcessName(m.nombre) === targetNorm)
+          .sort((a: any, b: any) => {
+            const aAct = activeModalidadIds.has(a.id) ? 1 : 0;
+            const bAct = activeModalidadIds.has(b.id) ? 1 : 0;
+            if (aAct !== bAct) return bAct - aAct;
+            return String(b.semestre || "").localeCompare(String(a.semestre || ""), undefined, { numeric: true });
+          });
+        const matchedMod = candidates[0];
+
+        let query = supabase
           .from("participantes")
           .select("id", { count: "exact", head: true })
           .eq("MODALIDAD", activeProcessName);
+
+        if (matchedMod?.semestre) {
+          query = query.eq("SEMESTRE", matchedMod.semestre);
+        }
+
+        const { count, error } = await query;
 
         if (!error && count !== null && count > 0) {
           setIsAlreadyMigrated(true);
@@ -533,7 +551,7 @@ export default function Adjudication() {
       }
     };
     checkIfMigrated();
-  }, [activeProcessName]);
+  }, [activeProcessName, allModalidadesDb, activeModalidadIds]);
 
   // Keep selected index valid when ranking changes, only reset on area or process change
   useEffect(() => {
@@ -616,11 +634,14 @@ export default function Adjudication() {
       setWithdrawLoadingPool(true);
       (async () => {
         try {
-          const { data, error } = await supabase
-            .from("adjudicacion_ranking")
-            .select("*")
-            .eq("modalidad", activeProcessName)
-            .order("orden_merito", { ascending: true });
+          const { data, error } = await fetchAllSupabaseRows((from, to) =>
+            supabase
+              .from("adjudicacion_ranking")
+              .select("*")
+              .eq("modalidad", activeProcessName)
+              .order("orden_merito", { ascending: true })
+              .range(from, to)
+          );
           if (!cancelled && !error && data && data.length > 0) {
             setWithdrawPool(data);
           }
@@ -802,11 +823,11 @@ export default function Adjudication() {
         setAllModalidadesDb(modalitiesData);
       }
 
-      // Fetch modalities that have saved pre-revisions or vacantes
+      // Fetch modalities that have saved pre-revisions or vacantes (paginated to avoid 1000-row cap)
       const activeSet = new Set<string>();
-      const { data: cvVacData } = await supabase
-        .from("cv_vacantes")
-        .select("modalidad_id");
+      const { data: cvVacData } = await fetchAllSupabaseRows((from, to) =>
+        supabase.from("cv_vacantes").select("modalidad_id").range(from, to)
+      );
       if (cvVacData) {
         cvVacData.forEach((v) => v.modalidad_id && activeSet.add(v.modalidad_id));
       }
@@ -831,12 +852,14 @@ export default function Adjudication() {
 
       setActiveModalidadIds(activeSet);
 
-      const { data: vData } = await supabase
-        .from("adjudicacion_vacantes")
-        .select("modalidad");
-      const { data: rData } = await supabase
-        .from("adjudicacion_ranking")
-        .select("modalidad");
+      const [{ data: vData }, { data: rData }] = await Promise.all([
+        fetchAllSupabaseRows((from, to) =>
+          supabase.from("adjudicacion_vacantes").select("modalidad").range(from, to)
+        ),
+        fetchAllSupabaseRows((from, to) =>
+          supabase.from("adjudicacion_ranking").select("modalidad").range(from, to)
+        ),
+      ]);
 
       const mods = new Set<string>();
       if (vData) vData.forEach((d) => mods.add(d.modalidad));
@@ -916,13 +939,12 @@ export default function Adjudication() {
         .select("id, nombre, cuadro_id, cv_cuadros_anuales!inner(anio, estado)")
         .eq("cv_cuadros_anuales.estado", "Aprobado");
       if (modError) throw modError;
-      // Normalización robusta e insensible a espacios, guiones, acentos y mayúsculas
-      const normName = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[\s_-]+/g, " ").trim();
-      const targetNorm = normName(processName);
+      // Normalización exacta e insensible a espacios, guiones, acentos y mayúsculas (sin .includes para no mezclar 2026-I con 2026-II)
+      const targetNorm = normalizeProcessName(processName);
       
       const matchedModalities = modalitiesData?.filter(m => {
-        const mNorm = normName(m.nombre);
-        return mNorm === targetNorm || mNorm.includes(targetNorm) || targetNorm.includes(mNorm);
+        const mNorm = normalizeProcessName(m.nombre);
+        return mNorm === targetNorm;
       }) || [];
       if (matchedModalities.length > 0) {
         const modalityIds = matchedModalities.map((m) => m.id);
@@ -1207,29 +1229,40 @@ export default function Adjudication() {
   const getAdjudicatedRanking = async (processName: string) => {
     if (!processName) return [];
     let finalRanking: any[] = [];
+    const targetNorm = normalizeProcessName(processName);
 
-    // 1. Exact match on adjudicacion_ranking
-    const resFb = await supabase
-      .from("adjudicacion_ranking")
-      .select("*")
-      .eq("modalidad", processName)
-      .not("escuela_adjudicada", "is", null)
-      .order("orden_merito", { ascending: true });
+    // 1. Exact match on adjudicacion_ranking (paginated)
+    const resFb = await fetchAllSupabaseRows((from, to) =>
+      supabase
+        .from("adjudicacion_ranking")
+        .select("*")
+        .eq("modalidad", processName)
+        .not("escuela_adjudicada", "is", null)
+        .order("orden_merito", { ascending: true })
+        .range(from, to)
+    );
 
     if (!resFb.error && resFb.data && resFb.data.length > 0) {
       finalRanking = resFb.data;
     } else {
-      // 2. Flexible pattern match on adjudicacion_ranking with modality
-      const cleanPattern = `%${processName.replace(/[^a-zA-Z0-9]+/g, "%")}%`;
-      const resFlexible = await supabase
-        .from("adjudicacion_ranking")
-        .select("*")
-        .ilike("modalidad", cleanPattern)
-        .not("escuela_adjudicada", "is", null)
-        .order("orden_merito", { ascending: true });
+      // 2. Flexible pattern match verified strictly by exact normalized modality name
+      const cleanPattern = processName.trim().replace(/[\s_-]+/g, "%");
+      const resFlexible = await fetchAllSupabaseRows((from, to) =>
+        supabase
+          .from("adjudicacion_ranking")
+          .select("*")
+          .ilike("modalidad", cleanPattern)
+          .not("escuela_adjudicada", "is", null)
+          .order("orden_merito", { ascending: true })
+          .range(from, to)
+      );
 
-      if (!resFlexible.error && resFlexible.data && resFlexible.data.length > 0) {
-        finalRanking = resFlexible.data;
+      const strictFlex = (resFlexible.data || []).filter(
+        (r) => normalizeProcessName(r.modalidad) === targetNorm
+      );
+
+      if (!resFlexible.error && strictFlex.length > 0) {
+        finalRanking = strictFlex;
       } else {
         // 3. Fallback to clasificacion_de_adjudicacion with exact modality
         try {
@@ -1243,7 +1276,6 @@ export default function Adjudication() {
           if (!resC.error && resC.data && resC.data.length > 0) {
             finalRanking = resC.data;
           } else {
-            // 4. Flexible pattern match on clasificacion_de_adjudicacion
             const resCFlex = await supabase
               .from("clasificacion_de_adjudicacion")
               .select("*")
@@ -1251,8 +1283,11 @@ export default function Adjudication() {
               .not("escuela_adjudicada", "is", null)
               .order("orden_merito", { ascending: true });
 
-            if (!resCFlex.error && resCFlex.data && resCFlex.data.length > 0) {
-              finalRanking = resCFlex.data;
+            const strictCFlex = (resCFlex.data || []).filter(
+              (r) => normalizeProcessName(r.modalidad) === targetNorm
+            );
+            if (!resCFlex.error && strictCFlex.length > 0) {
+              finalRanking = strictCFlex;
             }
           }
         } catch (_) {}
@@ -1583,23 +1618,11 @@ export default function Adjudication() {
     const yearMatch = processName.match(/\b(20\d{2})\b/);
     const targetYear = yearMatch ? yearMatch[1] : null;
     const targetNorm = normalizeProcessName(processName);
-    const targetWithoutYear = normalizeProcessName(processName.replace(/\b20\d{2}\b/g, ""));
 
-    let candidates = (modsList || []).filter((m: any) => {
+    const candidates = (modsList || []).filter((m: any) => {
       const mNorm = normalizeProcessName(m.nombre);
-      return mNorm === targetNorm || (targetWithoutYear && mNorm === targetWithoutYear);
+      return mNorm === targetNorm;
     });
-    if (candidates.length === 0) {
-      candidates = (modsList || []).filter((m: any) => {
-        const mNorm = normalizeProcessName(m.nombre);
-        if (!mNorm) return false;
-        return (
-          mNorm.includes(targetNorm) ||
-          targetNorm.includes(mNorm) ||
-          (targetWithoutYear && (mNorm.includes(targetWithoutYear) || targetWithoutYear.includes(mNorm)))
-        );
-      });
-    }
 
     candidates.sort((a: any, b: any) => {
       if (targetYear) {
@@ -1827,14 +1850,18 @@ export default function Adjudication() {
 
       let rankRow: any = rankExactRes.data && rankExactRes.data.length > 0 ? rankExactRes.data[0] : null;
       if (!rankRow && activeProcessName) {
-        const normModalidad = activeProcessName.replace(/[\s_-]+/g, "%");
+        const targetNorm = normalizeProcessName(activeProcessName);
+        const normModalidad = activeProcessName.trim().replace(/[\s_-]+/g, "%");
         const { data: flexRankData } = await supabase
           .from("adjudicacion_ranking")
           .select("*")
-          .ilike("modalidad", `%${normModalidad}%`)
+          .ilike("modalidad", normModalidad)
           .in("dni", dniCandidates);
-        if (flexRankData && flexRankData.length > 0) {
-          rankRow = flexRankData[0];
+        const strictMatch = (flexRankData || []).find(
+          (r) => normalizeProcessName(r.modalidad) === targetNorm
+        );
+        if (strictMatch) {
+          rankRow = strictMatch;
         }
       }
 
@@ -2144,26 +2171,36 @@ export default function Adjudication() {
       let qRanking: any[] | null = null;
       let eRanking: any = null;
 
-      const resFb = await supabase
-        .from("adjudicacion_ranking")
-        .select("*")
-        .eq("modalidad", activeProcessName)
-        .eq("area", selectedArea)
-        .order("orden_merito", { ascending: true });
+      const resFb = await fetchAllSupabaseRows((from, to) =>
+        supabase
+          .from("adjudicacion_ranking")
+          .select("*")
+          .eq("modalidad", activeProcessName)
+          .eq("area", selectedArea)
+          .order("orden_merito", { ascending: true })
+          .range(from, to)
+      );
 
       if (!resFb.error && resFb.data && resFb.data.length > 0) {
         qRanking = resFb.data;
       } else {
-        const normModalidad = activeProcessName.replace(/[\s_-]+/g, '%');
-        const resFlexible = await supabase
-          .from("adjudicacion_ranking")
-          .select("*")
-          .ilike("modalidad", `%${normModalidad}%`)
-          .eq("area", selectedArea)
-          .order("orden_merito", { ascending: true });
+        const targetNorm = normalizeProcessName(activeProcessName);
+        const normModalidad = activeProcessName.trim().replace(/[\s_-]+/g, '%');
+        const resFlexible = await fetchAllSupabaseRows((from, to) =>
+          supabase
+            .from("adjudicacion_ranking")
+            .select("*")
+            .ilike("modalidad", normModalidad)
+            .eq("area", selectedArea)
+            .order("orden_merito", { ascending: true })
+            .range(from, to)
+        );
+        const strictFlex = (resFlexible.data || []).filter(
+          (r) => normalizeProcessName(r.modalidad) === targetNorm
+        );
 
-        if (!resFlexible.error && resFlexible.data && resFlexible.data.length > 0) {
-          qRanking = resFlexible.data;
+        if (!resFlexible.error && strictFlex.length > 0) {
+          qRanking = strictFlex;
         } else {
           try {
             const resC = await supabase
@@ -2178,7 +2215,7 @@ export default function Adjudication() {
           } catch (_) {}
 
           if (!qRanking) {
-            qRanking = resFlexible.data || resFb.data || [];
+            qRanking = strictFlex.length > 0 ? strictFlex : (resFb.data || []);
             if (resFb.error && resFb.error.code !== "PGRST116" && resFb.error.code !== "PGRST205") {
               eRanking = resFb.error;
             }
@@ -2388,14 +2425,10 @@ export default function Adjudication() {
         .select("*");
       if (modErr) throw modErr;
       
-      const normName = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[\s_-]+/g, " ").trim();
-      const targetNorm = normName(activeProcessName);
-      let candidates = (modalities || []).filter(m => normName(m.nombre) === targetNorm);
+      const targetNorm = normalizeProcessName(activeProcessName);
+      const candidates = (modalities || []).filter(m => normalizeProcessName(m.nombre) === targetNorm);
       if (candidates.length === 0) {
-        candidates = (modalities || []).filter(m => normName(m.nombre).includes(targetNorm) || targetNorm.includes(normName(m.nombre)));
-      }
-      if (candidates.length === 0) {
-        throw new Error(`No se encontró la modalidad: ${activeProcessName}`);
+        throw new Error(`No se encontró la modalidad exacta en el Cuadro de Vacantes: ${activeProcessName}`);
       }
 
       // Populate activeSet only when multiple modality candidates exist to disambiguate
