@@ -143,15 +143,24 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
   const isNew = !id || id === 'new';
   const editorRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const signatureUploadInputRef = useRef<HTMLInputElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
 
   const [documentTitle, setDocumentTitle] = useState('CONSTANCIA DE INGRESO');
   const [category, setCategory] = useState('Certificados');
-  const [activeTab, setActiveTab] = useState<'variables' | 'images' | 'settings'>('variables');
+  const [activeTab, setActiveTab] = useState<'variables' | 'signatures' | 'images' | 'settings'>('variables');
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState<HTMLElement | null>(null);
+  const [selectedSigControls, setSelectedSigControls] = useState<{
+    isAnchored: boolean;
+    width: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+  const [signatureNameInput, setSignatureNameInput] = useState('');
   const [isUploading, setIsUploading] = useState(false);
   const [resources, setResources] = useState<{name: string, url: string}[]>([]);
   
@@ -170,8 +179,10 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
 
   // ARRASTRE: Referencias mutables para evitar re-renderizados
   const isDragging = useRef(false);
+  const dragMode = useRef<'absolute' | 'anchored'>('absolute');
   const dragTarget = useRef<HTMLElement | null>(null);
   const dragOffset = useRef({ x: 0, y: 0 });
+  const anchoredDragStart = useRef({ mouseX: 0, mouseY: 0, offsetX: 0, offsetY: 0, width: 170 });
 
   // Código de verificación institucional y URL del QR
   const [verificationCode, setVerificationCode] = useState(() => generateVerificationCode());
@@ -247,7 +258,35 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
         return;
     }
 
-    let content = editorRef.current.innerHTML;
+    const cleanCloneForOutput = (root: HTMLElement) => {
+      const clone = root.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll<HTMLElement>('.unsaac-signature-anchor').forEach((anchor) => {
+        anchor.style.outline = '';
+        anchor.style.boxShadow = '';
+        anchor.style.background = '';
+        anchor.removeAttribute('data-editor-selected');
+      });
+      clone.querySelectorAll<HTMLElement>('.unsaac-signature-img').forEach((img) => {
+        img.style.outline = '';
+        img.style.outlineOffset = '';
+        img.style.cursor = '';
+        img.style.maxWidth = 'none';
+      });
+      clone.querySelectorAll<HTMLElement>('.unsaac-qr-container').forEach((qr) => {
+        qr.style.outline = '';
+        qr.style.outlineOffset = '';
+      });
+      clone.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+        if (img.style.position === 'absolute' && !img.classList.contains('unsaac-signature-img')) {
+          img.style.outline = '';
+          img.style.outlineOffset = '';
+          img.style.cursor = '';
+        }
+      });
+      return clone.innerHTML;
+    };
+
+    let content = cleanCloneForOutput(editorRef.current);
     const today = todayDateStr;
     content = content
       .replace(/{{\s*(?:fecha_actual|FECHA_ACTUAL|fecha|FECHA)\s*}}/gi, today)
@@ -305,6 +344,22 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
             img {
                max-width: 100%;
             }
+            .unsaac-signature-anchor {
+              display: inline-block !important;
+              position: relative !important;
+              width: 1px !important;
+              height: 1px !important;
+              line-height: 0 !important;
+              font-size: 0 !important;
+              margin-right: -1px !important;
+              vertical-align: baseline !important;
+              overflow: visible !important;
+            }
+            .unsaac-signature-img {
+              max-width: none !important;
+              mix-blend-mode: multiply !important;
+              outline: none !important;
+            }
           </style>
         </head>
         <body>
@@ -327,9 +382,46 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
   const restoreEditorAttributes = () => {
       if (!editorRef.current) return;
       
+      // Restaurar atributos interactivos en firmas ancladas al renglón
+      const anchors = editorRef.current.querySelectorAll<HTMLElement>('.unsaac-signature-anchor');
+      anchors.forEach((anchor) => {
+          anchor.contentEditable = 'false';
+          anchor.style.display = 'inline-block';
+          anchor.style.position = 'relative';
+          anchor.style.width = '1px';
+          anchor.style.height = '1px';
+          anchor.style.lineHeight = '0';
+          anchor.style.fontSize = '0';
+          anchor.style.marginRight = '-1px';
+          anchor.style.verticalAlign = 'baseline';
+          anchor.style.overflow = 'visible';
+          anchor.style.userSelect = 'none';
+
+          const sigImg = anchor.querySelector<HTMLImageElement>('.unsaac-signature-img, img');
+          if (sigImg) {
+              sigImg.classList.add('unsaac-signature-img');
+              sigImg.contentEditable = 'false';
+              sigImg.draggable = false;
+              sigImg.style.position = 'absolute';
+              sigImg.style.maxWidth = 'none';
+              sigImg.style.mixBlendMode = 'multiply';
+              sigImg.style.cursor = 'grab';
+              sigImg.title = 'Firma anclada al renglón. Arrastra para ajustar posición relativa, rueda del mouse para tamaño, Supr para borrar.';
+
+              // Asegurar dataset coherente
+              const parsedWidth = parseFloat(anchor.dataset.sigWidth || sigImg.style.width || '170') || 170;
+              const parsedLeft = parseFloat(sigImg.style.left || String(-parsedWidth / 2));
+              const parsedTop = parseFloat(sigImg.style.top || '-36');
+              if (!anchor.dataset.sigWidth) anchor.dataset.sigWidth = String(Math.round(parsedWidth));
+              if (!anchor.dataset.sigOffsetX) anchor.dataset.sigOffsetX = String(Math.round(parsedLeft + parsedWidth / 2));
+              if (!anchor.dataset.sigOffsetY) anchor.dataset.sigOffsetY = String(Math.round(parsedTop));
+          }
+      });
+
       const images = editorRef.current.getElementsByTagName('img');
       for (let i = 0; i < images.length; i++) {
           const img = images[i];
+          if (img.classList.contains('unsaac-signature-img')) continue;
           if (img.style.position === 'absolute' && img.id !== 'watermark-img') {
               img.contentEditable = "false";
               img.draggable = false;
@@ -516,11 +608,210 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
       }
   }, [isLoading, fetchedContent, studentData, fileNumber, userInitials, qrDataUrl, verificationCode]);
 
+  // Guardar última posición del cursor dentro del editor para insertar firmas justo en el renglón activo
+  const saveCurrentSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !editorRef.current) return;
+    const range = sel.getRangeAt(0);
+    if (editorRef.current.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
+
+  // Helpers para leer y actualizar una firma anclada al renglón
+  const readAnchoredSignatureMetrics = (anchor: HTMLElement) => {
+    const img = anchor.querySelector<HTMLImageElement>('.unsaac-signature-img, img');
+    const width = Math.round(parseFloat(anchor.dataset.sigWidth || img?.style.width || '170') || 170);
+    const leftVal = parseFloat(img?.style.left || String(-width / 2));
+    const offsetX = Math.round(
+      anchor.dataset.sigOffsetX !== undefined && anchor.dataset.sigOffsetX !== ''
+        ? parseFloat(anchor.dataset.sigOffsetX)
+        : (isNaN(leftVal) ? 0 : leftVal + width / 2)
+    );
+    const topVal = parseFloat(img?.style.top || '-36');
+    const offsetY = Math.round(
+      anchor.dataset.sigOffsetY !== undefined && anchor.dataset.sigOffsetY !== ''
+        ? parseFloat(anchor.dataset.sigOffsetY)
+        : (isNaN(topVal) ? -36 : topVal)
+    );
+    return { width, offsetX, offsetY, img };
+  };
+
+  const applyAnchoredSignatureMetrics = (
+    anchor: HTMLElement,
+    next: { width?: number; offsetX?: number; offsetY?: number }
+  ) => {
+    const current = readAnchoredSignatureMetrics(anchor);
+    const width = Math.max(50, Math.min(420, Math.round(next.width ?? current.width)));
+    const offsetX = Math.max(-900, Math.min(900, Math.round(next.offsetX ?? current.offsetX)));
+    const offsetY = Math.max(-1400, Math.min(1400, Math.round(next.offsetY ?? current.offsetY)));
+
+    anchor.dataset.sigWidth = String(width);
+    anchor.dataset.sigOffsetX = String(offsetX);
+    anchor.dataset.sigOffsetY = String(offsetY);
+
+    if (current.img) {
+      current.img.style.width = `${width}px`;
+      current.img.style.maxWidth = 'none';
+      current.img.style.height = 'auto';
+      current.img.style.left = `${Math.round(offsetX - width / 2)}px`;
+      current.img.style.top = `${offsetY}px`;
+    }
+
+    setSelectedSigControls({ isAnchored: true, width, offsetX, offsetY });
+  };
+
+  // Encuentra el elemento con texto más cercano para alojar el ancla SIN crear renglones vacíos ni separar la post-firma
+  const findBestTextLeafHost = (startEl: HTMLElement | null, clientY: number, root: HTMLElement): HTMLElement | null => {
+    const isForbidden = (el: HTMLElement) =>
+      el.id === 'watermark-container' ||
+      el.id === 'watermark-img' ||
+      el.classList.contains('unsaac-signature-anchor') ||
+      el.classList.contains('unsaac-signature-img') ||
+      el.classList.contains('unsaac-qr-container') ||
+      Boolean(el.closest('.unsaac-signature-anchor, .unsaac-qr-container, #watermark-container'));
+
+    const hasDirectText = (el: HTMLElement) =>
+      Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0);
+
+    const hasBlockChildren = (el: HTMLElement) =>
+      Array.from(el.children).some((c) => {
+        const tag = c.tagName.toLowerCase();
+        return ['div', 'p', 'table', 'tr', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag);
+      });
+
+    // Si el elemento ya tiene texto directo (ej: <p>Dr. Dennis...</p> o <div>DIRECCIÓN DE ADMISIÓN</div>), usarlo directamente
+    if (startEl && root.contains(startEl) && !isForbidden(startEl)) {
+      let cur: HTMLElement | null = startEl;
+      while (cur && cur !== root) {
+        const tag = cur.tagName.toLowerCase();
+        if (['p', 'div', 'td', 'th', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag)) {
+          if (hasDirectText(cur) || !hasBlockChildren(cur)) {
+            return cur;
+          }
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    // Buscar entre todos los bloques con texto dentro del editor el más cercano verticalmente a clientY
+    const candidates = Array.from(root.querySelectorAll<HTMLElement>('p, div, td, th, li, h1, h2, h3, h4, h5, h6'))
+      .filter((el) => !isForbidden(el) && hasDirectText(el));
+
+    let best: HTMLElement | null = null;
+    let bestDist = Infinity;
+    for (const el of candidates) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height === 0 && rect.width === 0) continue;
+      const centerY = rect.top + rect.height / 2;
+      const dist = Math.abs(centerY - clientY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = el;
+      }
+    }
+    return best;
+  };
+
+  // Al soltar una firma anclada tras arrastrarla, re-anclarla al bloque más cercano sin moverla ni 1px visualmente
+  const reanchorSignatureAtPoint = (anchor: HTMLElement, clientX: number, clientY: number) => {
+    if (!editorRef.current) return;
+    const { width, img } = readAnchoredSignatureMetrics(anchor);
+    if (!img) return;
+
+    const beforeRect = img.getBoundingClientRect();
+    const prevParent = anchor.parentElement;
+
+    // Ocultar momentáneamente la firma para detectar exactamente el texto/bloque debajo del puntero
+    const prevPointer = img.style.pointerEvents;
+    const prevVisibility = img.style.visibility;
+    img.style.pointerEvents = 'none';
+    img.style.visibility = 'hidden';
+
+    let hitEl: HTMLElement | null = null;
+    try {
+      const hit = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      if (hit && editorRef.current.contains(hit)) {
+        hitEl = hit;
+      }
+    } finally {
+      img.style.pointerEvents = prevPointer;
+      img.style.visibility = prevVisibility;
+    }
+
+    const targetHost = findBestTextLeafHost(hitEl, clientY, editorRef.current);
+    if (!targetHost || targetHost === prevParent) return;
+
+    // Mover el ancla al inicio del bloque destino (comparte la misma línea de texto: 0px de espacio extra)
+    if (targetHost.firstChild) {
+      targetHost.insertBefore(anchor, targetHost.firstChild);
+    } else {
+      targetHost.appendChild(anchor);
+    }
+
+    // Recalcular offsetX / offsetY respecto al nuevo ancla para que la firma permanezca en el píxel exacto donde se soltó
+    const newAnchorRect = anchor.getBoundingClientRect();
+    const exactOffsetX = Math.round((beforeRect.left + beforeRect.width / 2) - newAnchorRect.left);
+    const exactOffsetY = Math.round(beforeRect.top - newAnchorRect.top);
+
+    applyAnchoredSignatureMetrics(anchor, {
+      width,
+      offsetX: exactOffsetX,
+      offsetY: exactOffsetY,
+    });
+    selectAnchoredSignature(anchor);
+    showToast('Firma re-anclada a esta sección del texto');
+  };
+
+  const clearSelectionHighlight = (el: HTMLElement | null) => {
+    if (!el) return;
+    if (el.classList.contains('unsaac-signature-anchor')) {
+      el.style.outline = '';
+      el.style.boxShadow = '';
+      el.style.background = '';
+      const img = el.querySelector<HTMLElement>('.unsaac-signature-img, img');
+      if (img) {
+        img.style.outline = 'none';
+        img.style.outlineOffset = '';
+      }
+    } else {
+      el.style.outline = 'none';
+      el.style.outlineOffset = '';
+    }
+  };
+
+  const selectAnchoredSignature = (anchor: HTMLElement) => {
+    if (selectedImage && selectedImage !== anchor) {
+      clearSelectionHighlight(selectedImage);
+    }
+    const { width, offsetX, offsetY, img } = readAnchoredSignatureMetrics(anchor);
+    anchor.style.background = '#7b1523';
+    anchor.style.boxShadow = '0 0 0 3px rgba(123, 21, 35, 0.35)';
+    if (img) {
+      img.style.outline = '2px dashed #7b1523';
+      img.style.outlineOffset = '3px';
+    }
+    setSelectedImage(anchor);
+    setSelectedSigControls({ isAnchored: true, width, offsetX, offsetY });
+  };
+
   // MANEJADORES DE ARRASTRE Y EVENTOS (GLOBALES)
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
         if (!isDragging.current || !dragTarget.current || !editorRef.current) return;
         e.preventDefault();
+
+        if (dragMode.current === 'anchored') {
+            const dx = e.clientX - anchoredDragStart.current.mouseX;
+            const dy = e.clientY - anchoredDragStart.current.mouseY;
+            applyAnchoredSignatureMetrics(dragTarget.current, {
+                width: anchoredDragStart.current.width,
+                offsetX: anchoredDragStart.current.offsetX + dx,
+                offsetY: anchoredDragStart.current.offsetY + dy,
+            });
+            return;
+        }
 
         const editorRect = editorRef.current.getBoundingClientRect();
         const x = e.clientX - editorRect.left - dragOffset.current.x;
@@ -533,11 +824,17 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
         dragTarget.current.style.top = `${yPercent}%`;
     };
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (e: MouseEvent) => {
         if (isDragging.current) {
+            const finishedMode = dragMode.current;
+            const finishedTarget = dragTarget.current;
             isDragging.current = false;
             dragTarget.current = null;
             document.body.style.cursor = 'default';
+
+            if (finishedMode === 'anchored' && finishedTarget && finishedTarget.classList.contains('unsaac-signature-anchor')) {
+                reanchorSignatureAtPoint(finishedTarget, e.clientX, e.clientY);
+            }
         }
     };
 
@@ -549,7 +846,8 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
             e.preventDefault();
             selectedImage.remove();
             setSelectedImage(null);
-            showToast('Imagen eliminada');
+            setSelectedSigControls(null);
+            showToast('Elemento eliminado');
         }
     };
 
@@ -557,10 +855,18 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
         if (selectedImage && editorRef.current && (selectedImage === e.target || selectedImage.contains(e.target as Node))) {
             e.preventDefault();
 
+            // Si es una firma anclada al renglón
+            if (selectedImage.classList?.contains('unsaac-signature-anchor')) {
+                const { width } = readAnchoredSignatureMetrics(selectedImage);
+                const step = e.deltaY > 0 ? -8 : 8;
+                applyAnchoredSignatureMetrics(selectedImage, { width: width + step });
+                return;
+            }
+
             // Si es el contenedor del QR o imagen del QR
             const qrImg = selectedImage.classList?.contains('unsaac-qr-container')
                 ? (selectedImage.querySelector('img') as HTMLElement | null)
-                : (selectedImage.tagName === 'IMG' ? selectedImage : null);
+                : (selectedImage.classList?.contains('unsaac-qr-img') ? selectedImage : null);
 
             if (qrImg) {
                 const currentWidthPx = qrImg.offsetWidth || 96;
@@ -590,12 +896,14 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
     document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('selectionchange', saveCurrentSelection);
     editorRef.current?.addEventListener('wheel', handleWheel, { passive: false });
 
     return () => {
         window.removeEventListener('mousemove', handleMouseMove);
         window.removeEventListener('mouseup', handleMouseUp);
         document.removeEventListener('keydown', handleKeyDown);
+        document.removeEventListener('selectionchange', saveCurrentSelection);
         editorRef.current?.removeEventListener('wheel', handleWheel);
     };
   }, [selectedImage]);
@@ -603,7 +911,33 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
   const handleContainerMouseDown = (e: React.MouseEvent) => {
       const target = e.target as HTMLElement;
 
-      // Selección del Código QR para alineación y cambio de tamaño
+      // 1. Selección y arrastre relativo de Firma Anclada al Renglón
+      const sigAnchor = (target.classList?.contains('unsaac-signature-anchor')
+        ? target
+        : (target.closest('.unsaac-signature-anchor') as HTMLElement | null));
+
+      if (sigAnchor) {
+          e.preventDefault();
+          e.stopPropagation();
+
+          selectAnchoredSignature(sigAnchor);
+          const { width, offsetX, offsetY } = readAnchoredSignatureMetrics(sigAnchor);
+
+          isDragging.current = true;
+          dragMode.current = 'anchored';
+          dragTarget.current = sigAnchor;
+          anchoredDragStart.current = {
+              mouseX: e.clientX,
+              mouseY: e.clientY,
+              offsetX,
+              offsetY,
+              width,
+          };
+          document.body.style.cursor = 'grabbing';
+          return;
+      }
+
+      // 2. Selección del Código QR para alineación y cambio de tamaño
       const qrTarget = (target.classList?.contains('unsaac-qr-container') 
         ? target 
         : (target.closest('.unsaac-qr-container') as HTMLElement)) 
@@ -612,27 +946,36 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
       if (qrTarget) {
           e.stopPropagation();
           if (selectedImage && selectedImage !== qrTarget) {
-              selectedImage.style.outline = 'none';
+              clearSelectionHighlight(selectedImage);
           }
           qrTarget.style.outline = '2px dashed #7b1523';
           qrTarget.style.outlineOffset = '3px';
           setSelectedImage(qrTarget);
+          setSelectedSigControls(null);
           showToast('QR seleccionado. Usa las herramientas de alineación (izquierda, centro, derecha) para moverlo.');
           return;
       }
 
+      // 3. Selección y arrastre de imagen flotante clásica (%)
       if (target.tagName === 'IMG' && target.style.position === 'absolute' && target.id !== 'watermark-img') {
           e.preventDefault();
           e.stopPropagation();
 
           if (selectedImage && selectedImage !== target) {
-              selectedImage.style.outline = 'none';
+              clearSelectionHighlight(selectedImage);
           }
           target.style.outline = '2px dashed #3b82f6';
           target.style.outlineOffset = '2px';
           setSelectedImage(target);
+          setSelectedSigControls({
+              isAnchored: false,
+              width: Math.round(target.offsetWidth || 160),
+              offsetX: 0,
+              offsetY: 0,
+          });
 
           isDragging.current = true;
+          dragMode.current = 'absolute';
           dragTarget.current = target;
           document.body.style.cursor = 'grabbing';
 
@@ -643,8 +986,9 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
           };
       } else {
           if (selectedImage) {
-              selectedImage.style.outline = 'none';
+              clearSelectionHighlight(selectedImage);
               setSelectedImage(null);
+              setSelectedSigControls(null);
           }
       }
   };
@@ -766,15 +1110,23 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
 
       const blob = await new Promise<Blob | null>(resolve => cropCanvas.toBlob(resolve, 'image/png'));
       if (blob) {
-        const fileName = `firma_${Date.now()}.png`;
+        const cleanLabel = signatureNameInput
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 30);
+        const fileName = cleanLabel ? `firma_${cleanLabel}_${Date.now()}.png` : `firma_${Date.now()}.png`;
         const { error: uploadError } = await supabase.storage
           .from('plantillas_recursos')
           .upload(fileName, blob);
           
         if (uploadError) throw uploadError;
-        showToast('Firma guardada en recursos, con fondo transparente');
+        showToast('Firma guardada en "Firmas" con fondo transparente');
+        setSignatureNameInput('');
         setShowSignaturePad(false);
         clearSignature();
+        setActiveTab('signatures');
         fetchResources();
       }
     } catch (error: any) {
@@ -787,11 +1139,24 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
 
   const handleContainerDoubleClick = (e: React.MouseEvent) => {
       const target = e.target as HTMLElement;
+      const sigAnchor = target.closest('.unsaac-signature-anchor') as HTMLElement | null;
+      if (sigAnchor) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (confirm('¿Eliminar esta firma anclada del documento?')) {
+              sigAnchor.remove();
+              setSelectedImage(null);
+              setSelectedSigControls(null);
+          }
+          return;
+      }
       if (target.tagName === 'IMG' && target.style.position === 'absolute' && target.id !== 'watermark-img') {
           e.preventDefault();
           e.stopPropagation();
           if(confirm("¿Eliminar esta imagen?")) {
               target.remove();
+              setSelectedImage(null);
+              setSelectedSigControls(null);
           }
       }
   };
@@ -953,6 +1318,189 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
     }
   };
 
+  const createAnchoredSignatureElement = (
+    url: string,
+    widthPx = 170,
+    offsetX = 0,
+    offsetY = -36
+  ): HTMLSpanElement => {
+    const span = document.createElement('span');
+    span.className = 'unsaac-signature-anchor';
+    span.contentEditable = 'false';
+    span.dataset.sigWidth = String(widthPx);
+    span.dataset.sigOffsetX = String(offsetX);
+    span.dataset.sigOffsetY = String(offsetY);
+    span.style.display = 'inline-block';
+    span.style.position = 'relative';
+    span.style.width = '1px';
+    span.style.height = '1px';
+    span.style.lineHeight = '0';
+    span.style.fontSize = '0';
+    span.style.marginRight = '-1px';
+    span.style.verticalAlign = 'baseline';
+    span.style.overflow = 'visible';
+    span.style.userSelect = 'none';
+
+    const img = document.createElement('img');
+    img.className = 'unsaac-signature-img';
+    img.src = url;
+    img.alt = 'Firma Oficial';
+    img.contentEditable = 'false';
+    img.draggable = false;
+    img.style.position = 'absolute';
+    img.style.left = `${Math.round(offsetX - widthPx / 2)}px`;
+    img.style.top = `${Math.round(offsetY)}px`;
+    img.style.width = `${widthPx}px`;
+    img.style.maxWidth = 'none';
+    img.style.height = 'auto';
+    img.style.mixBlendMode = 'multiply';
+    img.style.zIndex = '20';
+    img.style.cursor = 'grab';
+    img.title = 'Firma anclada al renglón. Arrastra para ajustar posición relativa, rueda del mouse para tamaño, Supr para borrar.';
+
+    span.appendChild(img);
+    return span;
+  };
+
+  const insertNodeAtSavedCursor = (node: Node): boolean => {
+    if (!editorRef.current) return false;
+    editorRef.current.focus();
+    const sel = window.getSelection();
+    let range: Range | null = null;
+
+    if (savedRangeRef.current && editorRef.current.contains(savedRangeRef.current.commonAncestorContainer)) {
+      range = savedRangeRef.current.cloneRange();
+    } else if (sel && sel.rangeCount > 0) {
+      const currentRange = sel.getRangeAt(0);
+      if (editorRef.current.contains(currentRange.commonAncestorContainer)) {
+        range = currentRange;
+      }
+    }
+
+    if (range) {
+      range.deleteContents();
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      savedRangeRef.current = range.cloneRange();
+      return true;
+    }
+
+    editorRef.current.appendChild(node);
+    return false;
+  };
+
+  const handleInsertAnchoredSignature = (url: string, widthPx = 170) => {
+    if (!editorRef.current) return;
+    const anchor = createAnchoredSignatureElement(url, widthPx, 0, -46);
+    const insertedAtCursor = insertNodeAtSavedCursor(anchor);
+    selectAnchoredSignature(anchor);
+    showToast(
+      insertedAtCursor
+        ? 'Firma anclada sin alterar el espacio. Arrástrala libremente sobre la línea para re-anclarla donde desees.'
+        : 'Firma insertada. Arrástrala directamente sobre el nombre o línea de firma para anclarla allí.'
+    );
+  };
+
+  const handleInsertSignatureBlock = (url: string) => {
+    if (!editorRef.current) return;
+    const wrapper = document.createElement('div');
+    wrapper.style.textAlign = 'center';
+    wrapper.style.margin = '14px auto 8px auto';
+    wrapper.style.maxWidth = '300px';
+    wrapper.style.pageBreakInside = 'avoid';
+
+    const headerP = document.createElement('p');
+    headerP.style.margin = '0 0 14px 0';
+    headerP.style.fontSize = '10px';
+    headerP.style.fontWeight = '700';
+    headerP.style.color = '#7b1523';
+    headerP.style.lineHeight = '1.2';
+    headerP.innerHTML = 'UNIVERSIDAD NACIONAL DE SAN ANTONIO ABAD DEL CUSCO<br/>DIRECCIÓN DE ADMISIÓN';
+
+    const lineDiv = document.createElement('div');
+    lineDiv.style.borderTop = '1px solid #1e293b';
+    lineDiv.style.width = '240px';
+    lineDiv.style.margin = '0 auto';
+    lineDiv.style.paddingTop = '3px';
+    lineDiv.style.textAlign = 'center';
+
+    const nameP = document.createElement('p');
+    nameP.style.margin = '0';
+    nameP.style.fontSize = '11px';
+    nameP.style.fontWeight = '800';
+    nameP.style.color = '#7b1523';
+    const anchor = createAnchoredSignatureElement(url, 165, 0, -48);
+    nameP.appendChild(anchor);
+    nameP.appendChild(document.createTextNode('Dr. NOMBRE DE LA AUTORIDAD'));
+
+    const roleP = document.createElement('p');
+    roleP.style.margin = '0';
+    roleP.style.fontSize = '10px';
+    roleP.style.color = '#334155';
+    roleP.textContent = 'DIRECTOR';
+
+    lineDiv.appendChild(nameP);
+    lineDiv.appendChild(roleP);
+
+    wrapper.appendChild(headerP);
+    wrapper.appendChild(lineDiv);
+
+    insertNodeAtSavedCursor(wrapper);
+    selectAnchoredSignature(anchor);
+    showToast('Bloque de firma compacto insertado. Puedes editar el nombre y arrastrar la firma libremente.');
+  };
+
+  const handleConvertLegacyToAnchored = () => {
+    if (!selectedImage || selectedImage.tagName !== 'IMG' || !editorRef.current) return;
+    const imgEl = selectedImage as HTMLImageElement;
+    const url = imgEl.src;
+    const widthPx = Math.max(80, Math.min(340, Math.round(imgEl.offsetWidth || 170)));
+    imgEl.remove();
+    setSelectedImage(null);
+    setSelectedSigControls(null);
+    handleInsertAnchoredSignature(url, widthPx);
+  };
+
+  const handleSignatureImageUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+
+      setIsUploading(true);
+      try {
+          const fileExt = file.name.split('.').pop() || 'png';
+          const baseName = file.name
+            .replace(/\.[^.]+$/, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 28);
+          const fileName = `firma_${baseName || 'oficial'}_${Date.now()}.${fileExt}`;
+          const { error: uploadError } = await supabase.storage
+              .from('plantillas_recursos')
+              .upload(fileName, file);
+
+          if (uploadError) throw uploadError;
+
+          const { data: urlData } = supabase.storage
+              .from('plantillas_recursos')
+              .getPublicUrl(fileName);
+
+          handleInsertAnchoredSignature(urlData.publicUrl);
+          await fetchResources();
+      } catch (error) {
+          console.error('Error uploading signature image:', error);
+          showToast('Error al subir imagen de firma');
+      } finally {
+          setIsUploading(false);
+          if (signatureUploadInputRef.current) signatureUploadInputRef.current.value = '';
+      }
+  };
+
   const handleInsertImageHTML = (url: string) => {
       if (editorRef.current) {
         const editorRect = editorRef.current.getBoundingClientRect();
@@ -1013,7 +1561,7 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
       setIsUploading(true);
       try {
           const fileExt = file.name.split('.').pop();
-          const fileName = `${Date.now()}.${fileExt}`;
+          const fileName = `recurso_${Date.now()}.${fileExt}`;
           const { error: uploadError } = await supabase.storage
               .from('plantillas_recursos')
               .upload(fileName, file);
@@ -1043,10 +1591,31 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
     try {
         // 1. CLONAR Y LIMPIAR HTML ANTES DE GUARDAR
         const clone = editorRef.current.cloneNode(true) as HTMLElement;
+
+        // Limpiar únicamente marcas visuales de selección en firmas ancladas (conservando posicionamiento relativo y transparencia)
+        clone.querySelectorAll<HTMLElement>('.unsaac-signature-anchor').forEach((anchor) => {
+            anchor.style.outline = '';
+            anchor.style.boxShadow = '';
+            anchor.style.background = '';
+            anchor.removeAttribute('data-editor-selected');
+        });
+        clone.querySelectorAll<HTMLImageElement>('.unsaac-signature-img').forEach((img) => {
+            img.style.cursor = '';
+            img.style.outline = '';
+            img.style.outlineOffset = '';
+            img.style.maxWidth = 'none';
+            img.removeAttribute('draggable');
+            img.removeAttribute('title');
+        });
+        clone.querySelectorAll<HTMLElement>('.unsaac-qr-container').forEach((qr) => {
+            qr.style.outline = '';
+            qr.style.outlineOffset = '';
+        });
+
         const images = clone.getElementsByTagName('img');
-        
         for (let i = 0; i < images.length; i++) {
             const img = images[i];
+            if (img.classList.contains('unsaac-signature-img')) continue;
             if (img.style.position === 'absolute') {
                 img.style.cursor = ''; 
                 img.style.outline = '';
@@ -1181,7 +1750,20 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
   }
 
   const getProcessedPreviewHtml = () => {
-    let html = editorRef.current?.innerHTML || '';
+    let html = '';
+    if (editorRef.current) {
+      const clone = editorRef.current.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll<HTMLElement>('.unsaac-signature-anchor').forEach((anchor) => {
+        anchor.style.outline = '';
+        anchor.style.boxShadow = '';
+        anchor.style.background = '';
+      });
+      clone.querySelectorAll<HTMLElement>('.unsaac-signature-img, .unsaac-qr-container, img').forEach((el) => {
+        el.style.outline = '';
+        el.style.outlineOffset = '';
+      });
+      html = clone.innerHTML;
+    }
     const today = todayDateStr;
     html = html
       .replace(/{{\s*(?:fecha_actual|FECHA_ACTUAL|fecha|FECHA)\s*}}/gi, today)
@@ -1314,22 +1896,28 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
       <div className="flex flex-1 overflow-hidden">
         
         <aside className="w-80 bg-white border-r border-slate-200 flex flex-col shrink-0 z-10">
-            <div className="flex border-b border-slate-200">
+            <div className="grid grid-cols-4 border-b border-slate-200">
                 <button 
                     onClick={() => setActiveTab('variables')}
-                    className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider ${activeTab === 'variables' ? 'text-primary border-b-2 border-primary' : 'text-slate-500 hover:bg-slate-50'}`}
+                    className={`py-3 text-[11px] font-bold uppercase tracking-wider ${activeTab === 'variables' ? 'text-primary border-b-2 border-primary bg-primary/5' : 'text-slate-500 hover:bg-slate-50'}`}
                 >
                     Variables
                 </button>
                 <button 
+                    onClick={() => setActiveTab('signatures')}
+                    className={`py-3 text-[11px] font-bold uppercase tracking-wider flex items-center justify-center gap-1 ${activeTab === 'signatures' ? 'text-primary border-b-2 border-primary bg-primary/5' : 'text-slate-500 hover:bg-slate-50'}`}
+                >
+                    Firmas
+                </button>
+                <button 
                     onClick={() => setActiveTab('images')}
-                    className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider ${activeTab === 'images' ? 'text-primary border-b-2 border-primary' : 'text-slate-500 hover:bg-slate-50'}`}
+                    className={`py-3 text-[11px] font-bold uppercase tracking-wider ${activeTab === 'images' ? 'text-primary border-b-2 border-primary bg-primary/5' : 'text-slate-500 hover:bg-slate-50'}`}
                 >
                     Recursos
                 </button>
                 <button 
                     onClick={() => setActiveTab('settings')}
-                    className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider ${activeTab === 'settings' ? 'text-primary border-b-2 border-primary' : 'text-slate-500 hover:bg-slate-50'}`}
+                    className={`py-3 text-[11px] font-bold uppercase tracking-wider ${activeTab === 'settings' ? 'text-primary border-b-2 border-primary bg-primary/5' : 'text-slate-500 hover:bg-slate-50'}`}
                 >
                     Ajustes
                 </button>
@@ -1352,6 +1940,143 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
                                 <p className="text-xs text-slate-600">{v.desc}</p>
                             </div>
                         ))}
+                    </div>
+                )}
+
+                {activeTab === 'signatures' && (
+                    <div className="flex flex-col gap-4">
+                        <input
+                            type="file"
+                            accept="image/*"
+                            ref={signatureUploadInputRef}
+                            className="hidden"
+                            onChange={handleSignatureImageUpload}
+                        />
+
+                        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-[11px] leading-relaxed">
+                            <p className="font-black uppercase tracking-wider flex items-center gap-1.5 mb-1">
+                                <span className="material-symbols-outlined text-[16px] text-primary">ink_pen</span>
+                                Firmas Inteligentes en Renglón
+                            </p>
+                            <p className="text-rose-800/90 font-medium">
+                                Coloca el cursor en el renglón deseado (ej. sobre la línea de firma) y haz clic en <b>Anclar en Renglón</b>. La firma se superpone con fondo transparente sin empujar el texto y <b>se mueve automáticamente</b> si el documento crece.
+                            </p>
+                        </div>
+
+                        <div className="flex gap-2">
+                            <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => setShowSignaturePad(true)}
+                                className="flex-1 border-2 border-dashed border-primary/40 bg-primary/5 rounded-xl p-3.5 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-primary/10 hover:border-primary transition-colors active:scale-95"
+                            >
+                                <span className="material-symbols-outlined text-primary text-2xl mb-1">draw</span>
+                                <p className="text-[10px] font-black text-primary uppercase">Dibujar Firma</p>
+                            </button>
+
+                            <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => signatureUploadInputRef.current?.click()}
+                                className={`flex-1 border-2 border-dashed border-slate-300 rounded-xl p-3.5 flex flex-col items-center justify-center text-center cursor-pointer hover:bg-slate-50 hover:border-primary transition-colors active:scale-95 ${isUploading ? 'opacity-50 pointer-events-none' : ''}`}
+                            >
+                                {isUploading ? (
+                                    <span className="material-symbols-outlined text-primary text-2xl mb-1 animate-spin">progress_activity</span>
+                                ) : (
+                                    <span className="material-symbols-outlined text-slate-500 text-2xl mb-1">upload_file</span>
+                                )}
+                                <p className="text-[10px] font-black text-slate-700 uppercase">Subir Firma</p>
+                            </button>
+                        </div>
+
+                        <div>
+                            <div className="flex justify-between items-center mb-3">
+                                <h4 className="text-xs font-black text-slate-600 uppercase">
+                                    Catálogo de Firmas ({resources.filter((r) => !/^recurso_/i.test(r.name)).length})
+                                </h4>
+                                <button
+                                    type="button"
+                                    onClick={() => fetchResources()}
+                                    className="text-[10px] text-primary hover:underline flex items-center gap-0.5 font-bold"
+                                >
+                                    <span className="material-symbols-outlined text-[12px]">refresh</span>
+                                    Actualizar
+                                </button>
+                            </div>
+
+                            {(() => {
+                                const sigList = resources.filter((r) => !/^recurso_/i.test(r.name));
+
+                                if (sigList.length === 0) {
+                                    return (
+                                        <div className="text-center p-4 bg-slate-50 rounded-xl border border-slate-200 border-dashed space-y-2">
+                                            <span className="material-symbols-outlined text-slate-300 text-3xl">signature</span>
+                                            <p className="text-xs text-slate-500 font-medium">
+                                                No hay firmas guardadas todavía.
+                                            </p>
+                                        </div>
+                                    );
+                                }
+
+                                return (
+                                    <div className="space-y-2.5">
+                                        {sigList.map((res, index) => {
+                                            const prettyName = res.name
+                                                .replace(/^firma_/i, '')
+                                                .replace(/_\d{10,}\.[a-z0-9]+$/i, '')
+                                                .replace(/\.[a-z0-9]+$/i, '')
+                                                .replace(/_/g, ' ')
+                                                .trim() || `Firma ${index + 1}`;
+                                            return (
+                                                <div
+                                                    key={res.name}
+                                                    className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shadow-xs hover:border-primary/50 transition-colors"
+                                                >
+                                                    <div className="h-20 bg-white flex items-center justify-center p-2 border-b border-slate-100 relative">
+                                                        <img src={res.url} alt={res.name} className="max-h-full max-w-full object-contain" />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDeleteResource(res.name)}
+                                                            className="absolute top-1.5 right-1.5 size-6 rounded-md bg-white/90 hover:bg-red-50 text-slate-400 hover:text-red-600 border border-slate-200 flex items-center justify-center transition-colors"
+                                                            title="Eliminar firma del servidor"
+                                                        >
+                                                            <span className="material-symbols-outlined text-[14px]">delete</span>
+                                                        </button>
+                                                    </div>
+                                                    <div className="p-2 space-y-1.5">
+                                                        <p className="text-[10px] font-black text-slate-600 uppercase truncate" title={res.name}>
+                                                            {prettyName}
+                                                        </p>
+                                                        <div className="flex gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onMouseDown={(e) => e.preventDefault()}
+                                                                onClick={() => handleInsertAnchoredSignature(res.url)}
+                                                                className="flex-1 bg-primary hover:bg-red-800 text-white text-[10px] font-black uppercase py-1.5 px-2 rounded-lg transition-colors flex items-center justify-center gap-1"
+                                                                title="Inserta la firma anclada al renglón actual (sin empujar el texto)"
+                                                            >
+                                                                <span className="material-symbols-outlined text-[13px]">link</span>
+                                                                Anclar en Renglón
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onMouseDown={(e) => e.preventDefault()}
+                                                                onClick={() => handleInsertSignatureBlock(res.url)}
+                                                                className="bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-black uppercase py-1.5 px-2 rounded-lg transition-colors flex items-center justify-center gap-0.5"
+                                                                title="Inserta un bloque completo (línea + firma superpuesta + nombre + cargo)"
+                                                            >
+                                                                <span className="material-symbols-outlined text-[13px]">badge</span>
+                                                                Bloque
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })()}
+                        </div>
                     </div>
                 )}
 
@@ -1389,7 +2114,9 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
                         
                         <div>
                             <div className="flex justify-between items-center mb-3">
-                                <h4 className="text-xs font-bold text-slate-500 uppercase">Mis Recursos</h4>
+                                <h4 className="text-xs font-bold text-slate-500 uppercase">
+                                    Mis Recursos ({resources.filter((r) => /^recurso_/i.test(r.name)).length})
+                                </h4>
                                 <button 
                                     onClick={() => fetchResources()} 
                                     className="text-[10px] text-primary hover:underline flex items-center gap-1"
@@ -1399,43 +2126,66 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
                                 </button>
                             </div>
 
-                            {resources.length === 0 ? (
-                                <div className="text-center p-4 bg-slate-50 rounded-lg border border-slate-200 border-dashed">
-                                    <span className="material-symbols-outlined text-slate-300 mb-1">image_not_supported</span>
-                                    <p className="text-xs text-slate-400">No hay imágenes subidas aún.</p>
-                                </div>
-                            ) : (
-                                <div className="grid grid-cols-2 gap-2">
-                                    {resources.map((res, index) => (
-                                        <div 
-                                            key={index}
-                                            className="aspect-square bg-slate-100 rounded border border-slate-200 flex items-center justify-center relative group overflow-hidden"
-                                        >
-                                            <img src={res.url} alt={res.name} className="w-full h-full object-contain p-1" />
-                                            <div className="absolute inset-0 bg-slate-900/80 flex flex-col items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity p-2">
-                                                <button 
-                                                    onClick={() => handleInsertImageHTML(res.url)}
-                                                    className="w-full bg-white text-slate-900 text-[10px] font-bold py-1 rounded hover:bg-primary hover:text-white transition-colors"
-                                                >
-                                                    Insertar
-                                                </button>
-                                                <button 
-                                                    onClick={() => handleSetBackground(res.url)}
-                                                    className="w-full bg-slate-700 text-white text-[10px] font-bold py-1 rounded hover:bg-primary transition-colors border border-slate-600"
-                                                >
-                                                    Fondo
-                                                </button>
-                                                <button 
-                                                    onClick={() => handleDeleteResource(res.name)}
-                                                    className="w-full bg-red-600 text-white text-[10px] font-bold py-1 rounded hover:bg-red-700 transition-colors border border-red-800 flex items-center justify-center gap-1"
-                                                >
-                                                    <span className="material-symbols-outlined text-[12px]">delete</span> Borrar
-                                                </button>
-                                            </div>
+                            {(() => {
+                                const onlyResources = resources.filter((r) => /^recurso_/i.test(r.name));
+                                if (onlyResources.length === 0) {
+                                    return (
+                                        <div className="text-center p-4 bg-slate-50 rounded-lg border border-slate-200 border-dashed space-y-2">
+                                            <span className="material-symbols-outlined text-slate-300 text-2xl">folder_open</span>
+                                            <p className="text-xs text-slate-500 font-medium">
+                                                Todos los archivos anteriores fueron movidos a la pestaña <b>Firmas</b> para usarlos con anclaje adaptable.
+                                            </p>
+                                            <button
+                                                type="button"
+                                                onClick={() => setActiveTab('signatures')}
+                                                className="text-[11px] font-black text-primary hover:underline uppercase"
+                                            >
+                                                Ir a Firmas ({resources.filter((r) => !/^recurso_/i.test(r.name)).length})
+                                            </button>
                                         </div>
-                                    ))}
-                                </div>
-                            )}
+                                    );
+                                }
+                                return (
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {onlyResources.map((res, index) => (
+                                            <div 
+                                                key={res.name || index}
+                                                className="aspect-square bg-slate-100 rounded border border-slate-200 flex items-center justify-center relative group overflow-hidden"
+                                            >
+                                                <img src={res.url} alt={res.name} className="w-full h-full object-contain p-1" />
+                                                <div className="absolute inset-0 bg-slate-900/80 flex flex-col items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity p-2">
+                                                    <button 
+                                                        onMouseDown={(e) => e.preventDefault()}
+                                                        onClick={() => handleInsertAnchoredSignature(res.url)}
+                                                        className="w-full bg-primary text-white text-[10px] font-bold py-1 rounded hover:bg-red-800 transition-colors"
+                                                        title="Insertar anclada al renglón (adaptable al texto)"
+                                                    >
+                                                        Anclar al Texto
+                                                    </button>
+                                                    <button 
+                                                        onClick={() => handleInsertImageHTML(res.url)}
+                                                        className="w-full bg-white text-slate-900 text-[10px] font-bold py-1 rounded hover:bg-slate-200 transition-colors"
+                                                    >
+                                                        Flotante (%)
+                                                    </button>
+                                                    <button 
+                                                        onClick={() => handleSetBackground(res.url)}
+                                                        className="w-full bg-slate-700 text-white text-[10px] font-bold py-1 rounded hover:bg-primary transition-colors border border-slate-600"
+                                                    >
+                                                        Fondo
+                                                    </button>
+                                                    <button 
+                                                        onClick={() => handleDeleteResource(res.name)}
+                                                        className="w-full bg-red-600 text-white text-[10px] font-bold py-1 rounded hover:bg-red-700 transition-colors border border-red-800 flex items-center justify-center gap-1"
+                                                    >
+                                                        <span className="material-symbols-outlined text-[12px]">delete</span> Borrar
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                );
+                            })()}
                         </div>
                     </div>
                 )}
@@ -1514,6 +2264,119 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
                 </button>
             </div>
 
+            {/* Barra flotante inteligente de ajuste de Firma seleccionada */}
+            {selectedImage && selectedSigControls && (
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 px-3.5 py-2 flex flex-wrap items-center gap-2.5 animate-in fade-in slide-in-from-bottom-3"
+              >
+                {selectedSigControls.isAnchored ? (
+                  <>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px]">link</span>
+                      Firma Anclada
+                    </span>
+                    <div className="h-4 w-px bg-slate-700" />
+                    {/* Tamaño */}
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase">Tamaño:</span>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { width: selectedSigControls.width - 10 })}
+                        className="size-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-xs font-black"
+                      >
+                        -
+                      </button>
+                      <span className="text-[11px] font-mono font-bold w-11 text-center">{selectedSigControls.width}px</span>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { width: selectedSigControls.width + 10 })}
+                        className="size-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-xs font-black"
+                      >
+                        +
+                      </button>
+                    </div>
+                    <div className="h-4 w-px bg-slate-700" />
+                    {/* Ajuste fino relativo al renglón */}
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase">Posición:</span>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { offsetY: selectedSigControls.offsetY - 4 })}
+                        className="size-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
+                        title="Subir 4px respecto al renglón"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">arrow_upward</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { offsetY: selectedSigControls.offsetY + 4 })}
+                        className="size-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
+                        title="Bajar 4px respecto al renglón"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">arrow_downward</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { offsetX: selectedSigControls.offsetX - 6 })}
+                        className="size-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
+                        title="Mover izquierda 6px"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { offsetX: selectedSigControls.offsetX + 6 })}
+                        className="size-6 rounded bg-slate-800 hover:bg-slate-700 flex items-center justify-center"
+                        title="Mover derecha 6px"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyAnchoredSignatureMetrics(selectedImage, { offsetX: 0, offsetY: -36 })}
+                        className="px-2 h-6 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold uppercase"
+                        title="Centrar sobre el renglón"
+                      >
+                        Centrar
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px]">push_pin</span>
+                      Imagen Flotante Fija (%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleConvertLegacyToAnchored}
+                      className="px-2.5 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-colors"
+                      title="Convierte esta imagen fija (%) en una firma inteligente anclada al renglón del cursor"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">link</span>
+                      Convertir a Firma Anclada
+                    </button>
+                  </>
+                )}
+
+                <div className="h-4 w-px bg-slate-700" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectedImage.remove();
+                    setSelectedImage(null);
+                    setSelectedSigControls(null);
+                    showToast('Firma eliminada');
+                  }}
+                  className="px-2 h-6 rounded bg-red-600/90 hover:bg-red-600 text-white text-[10px] font-black uppercase flex items-center gap-1"
+                >
+                  <span className="material-symbols-outlined text-[14px]">delete</span>
+                  Borrar
+                </button>
+              </div>
+            )}
+
             <div 
                 ref={editorRef}
                 className="bg-white shadow-2xl p-[25mm] relative focus:outline-none transition-all duration-300 mx-auto"
@@ -1522,6 +2385,8 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
                 suppressContentEditableWarning={true}
                 onMouseDown={handleContainerMouseDown} 
                 onDoubleClick={handleContainerDoubleClick}
+                onMouseUp={saveCurrentSelection}
+                onKeyUp={saveCurrentSelection}
             />
         </div>
 
@@ -1529,8 +2394,17 @@ export const TemplateEditor: React.FC<Props> = ({ user }) => {
 
         {showSignaturePad && (
             <div className="fixed inset-0 bg-slate-900/90 z-[9999] flex flex-col animate-in fade-in duration-200">
-                <div className="p-4 flex justify-between items-center bg-white shadow-md z-10">
+                <div className="p-4 flex flex-wrap justify-between items-center gap-3 bg-white shadow-md z-10">
                     <h3 className="font-black text-slate-900 uppercase">Firma Digital (Lienzo Completo)</h3>
+                    <div className="flex items-center gap-2 flex-1 max-w-sm">
+                        <input
+                            type="text"
+                            value={signatureNameInput}
+                            onChange={(e) => setSignatureNameInput(e.target.value)}
+                            placeholder="Nombre de firma (ej. Dr. Dennis Candia)..."
+                            className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs font-bold text-slate-800 outline-none focus:border-primary"
+                        />
+                    </div>
                     <button className="text-red-500 font-bold px-4 hover:underline" onClick={() => setShowSignaturePad(false)}>Cerrar</button>
                 </div>
                 <div className="flex-1 relative m-4 md:m-8 rounded-xl shadow-2xl border-2 border-dashed border-slate-300 overflow-hidden" 

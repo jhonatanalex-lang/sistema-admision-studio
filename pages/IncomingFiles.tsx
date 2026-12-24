@@ -2237,7 +2237,8 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
           // Ajustar texto: remover "virtual"
           content = content.replace(/a\s+petici[oó\u00f3\ufffd]n\s+virtual\s+de\s+la\s+parte\s+interesada/gi, 'a petición de la parte interesada');
 
-          // Remover imágenes de firmas digitales (dejando líneas y nombres intactos para firma manuscrita y sello)
+          // Remover imágenes y anclas de firmas digitales (dejando líneas y nombres intactos para firma manuscrita y sello)
+          content = content.replace(/<span[^>]*class=["'][^"']*unsaac-signature-anchor[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, '');
           content = content.replace(/<img[^>]+src=["'][^"']*(?:firma_|firma)[^"']*["'][^>]*>/gi, '');
           content = content.replace(/<img[^>]+style=["'][^"']*mix-blend-mode:\s*multiply[^"']*["'][^>]*>/gi, (match) => {
               if (match.includes('watermark') || match.includes('unsaac-qr')) return match;
