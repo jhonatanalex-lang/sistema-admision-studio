@@ -14,9 +14,12 @@ import {
   isSameDay, 
   addMonths, 
   subMonths,
+  addWeeks,
+  subWeeks,
   parseISO,
   isWithinInterval,
   addDays,
+  differenceInCalendarDays,
   differenceInCalendarMonths
 } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -29,26 +32,43 @@ interface CalendarEventsProps {
 }
 
 const EVENT_TYPES = [
-  { label: 'Inscripción', color: 'bg-emerald-500', text: 'text-emerald-700', bg: 'bg-emerald-50' },
-  { label: 'Examen', color: 'bg-rose-500', text: 'text-rose-700', bg: 'bg-rose-50' },
-  { label: 'Reunión', color: 'bg-amber-500', text: 'text-amber-700', bg: 'bg-amber-50' },
-  { label: 'Evento', color: 'bg-sky-500', text: 'text-sky-700', bg: 'bg-sky-50' },
-  { label: 'Feriado', color: 'bg-purple-600', text: 'text-purple-800', bg: 'bg-purple-50' },
-  { label: 'Visita a Colegios', color: 'bg-violet-600', text: 'text-violet-700', bg: 'bg-violet-50' },
-  { label: 'Gira Vocacional', color: 'bg-teal-600', text: 'text-teal-700', bg: 'bg-teal-50' },
-  { label: 'Feria Vocacional', color: 'bg-pink-600', text: 'text-pink-700', bg: 'bg-pink-50' },
-  { label: 'Capacitación', color: 'bg-amber-600', text: 'text-amber-700', bg: 'bg-amber-50' },
-  { label: 'Otro', color: 'bg-slate-500', text: 'text-slate-700', bg: 'bg-slate-50' },
+  { label: 'Inscripción', color: 'bg-emerald-600', text: 'text-emerald-900', bg: 'bg-emerald-100/90', border: 'border-emerald-600', darkBg: 'bg-emerald-950/80', darkText: 'text-emerald-200', darkBorder: 'border-emerald-400', dot: 'bg-emerald-500' },
+  { label: 'Examen', color: 'bg-rose-600', text: 'text-rose-900', bg: 'bg-rose-100/90', border: 'border-rose-600', darkBg: 'bg-rose-950/80', darkText: 'text-rose-200', darkBorder: 'border-rose-400', dot: 'bg-rose-500' },
+  { label: 'Reunión', color: 'bg-amber-600', text: 'text-amber-950', bg: 'bg-amber-100/90', border: 'border-amber-600', darkBg: 'bg-amber-950/80', darkText: 'text-amber-200', darkBorder: 'border-amber-400', dot: 'bg-amber-500' },
+  { label: 'Evento', color: 'bg-sky-600', text: 'text-sky-900', bg: 'bg-sky-100/90', border: 'border-sky-600', darkBg: 'bg-sky-950/80', darkText: 'text-sky-200', darkBorder: 'border-sky-400', dot: 'bg-sky-500' },
+  { label: 'Feriado', color: 'bg-purple-700', text: 'text-purple-950', bg: 'bg-purple-100/95', border: 'border-purple-700', darkBg: 'bg-purple-950/85', darkText: 'text-purple-200', darkBorder: 'border-purple-400', dot: 'bg-purple-500' },
+  { label: 'Visita a Colegios', color: 'bg-violet-600', text: 'text-violet-900', bg: 'bg-violet-100/90', border: 'border-violet-600', darkBg: 'bg-violet-950/80', darkText: 'text-violet-200', darkBorder: 'border-violet-400', dot: 'bg-violet-500' },
+  { label: 'Gira Vocacional', color: 'bg-teal-600', text: 'text-teal-900', bg: 'bg-teal-100/90', border: 'border-teal-600', darkBg: 'bg-teal-950/80', darkText: 'text-teal-200', darkBorder: 'border-teal-400', dot: 'bg-teal-400' },
+  { label: 'Feria Vocacional', color: 'bg-pink-600', text: 'text-pink-900', bg: 'bg-pink-100/90', border: 'border-pink-600', darkBg: 'bg-pink-950/80', darkText: 'text-pink-200', darkBorder: 'border-pink-400', dot: 'bg-pink-500' },
+  { label: 'Capacitación', color: 'bg-orange-600', text: 'text-orange-950', bg: 'bg-orange-100/90', border: 'border-orange-600', darkBg: 'bg-orange-950/80', darkText: 'text-orange-200', darkBorder: 'border-orange-400', dot: 'bg-orange-500' },
+  { label: 'Otro', color: 'bg-slate-600', text: 'text-slate-800', bg: 'bg-slate-200/80', border: 'border-slate-500', darkBg: 'bg-slate-800/90', darkText: 'text-slate-200', darkBorder: 'border-slate-400', dot: 'bg-slate-400' },
 ];
 
 const PROCESS_PALETTES = [
-    { bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-400', dot: 'bg-indigo-400' },
-    { bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-400', dot: 'bg-teal-400' },
-    { bg: 'bg-pink-50', text: 'text-pink-700', border: 'border-pink-400', dot: 'bg-pink-400' },
-    { bg: 'bg-orange-50', text: 'text-orange-700', border: 'border-orange-400', dot: 'bg-orange-400' },
-    { bg: 'bg-violet-50', text: 'text-violet-700', border: 'border-violet-400', dot: 'bg-violet-400' },
-    { bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-400', dot: 'bg-blue-400' },
+    { bg: 'bg-indigo-100/90', text: 'text-indigo-950', border: 'border-indigo-600', dot: 'bg-indigo-500', darkBg: 'bg-indigo-950/80', darkText: 'text-indigo-200', darkBorder: 'border-indigo-400' },
+    { bg: 'bg-teal-100/90', text: 'text-teal-950', border: 'border-teal-600', dot: 'bg-teal-500', darkBg: 'bg-teal-950/80', darkText: 'text-teal-200', darkBorder: 'border-teal-400' },
+    { bg: 'bg-pink-100/90', text: 'text-pink-950', border: 'border-pink-600', dot: 'bg-pink-500', darkBg: 'bg-pink-950/80', darkText: 'text-pink-200', darkBorder: 'border-pink-400' },
+    { bg: 'bg-orange-100/90', text: 'text-orange-950', border: 'border-orange-600', dot: 'bg-orange-500', darkBg: 'bg-orange-950/80', darkText: 'text-orange-200', darkBorder: 'border-orange-400' },
+    { bg: 'bg-violet-100/90', text: 'text-violet-950', border: 'border-violet-600', dot: 'bg-violet-500', darkBg: 'bg-violet-950/80', darkText: 'text-violet-200', darkBorder: 'border-violet-400' },
+    { bg: 'bg-blue-100/90', text: 'text-blue-950', border: 'border-blue-600', dot: 'bg-blue-500', darkBg: 'bg-blue-950/80', darkText: 'text-blue-200', darkBorder: 'border-blue-400' },
 ];
+
+const MONTH_NAMES_ES = [
+  'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+];
+
+const WEEKDAY_HEADERS_MON = [
+  { short: 'Lun', full: 'Lunes', isWeekend: false },
+  { short: 'Mar', full: 'Martes', isWeekend: false },
+  { short: 'Mié', full: 'Miércoles', isWeekend: false },
+  { short: 'Jue', full: 'Jueves', isWeekend: false },
+  { short: 'Vie', full: 'Viernes', isWeekend: false },
+  { short: 'Sáb', full: 'Sábado', isWeekend: true },
+  { short: 'Dom', full: 'Domingo', isWeekend: true },
+];
+
+const CALENDAR_DARK_MODE_KEY = 'unsaac_calendar_dark_mode';
 
 export const getProcessColor = (proceso: string | undefined) => {
     if (!proceso || proceso.trim() === '') return null;
@@ -61,16 +81,27 @@ export const getProcessColor = (proceso: string | undefined) => {
 };
 
 export const CalendarEvents: React.FC<CalendarEventsProps> = ({ user, notify }) => {
-  const [currentMonth, setCurrentMonth] = useState(new Date()); // Represents the logically active viewing month
-  const gridRef = useRef<HTMLDivElement>(null);
-  const monthRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [currentMonth, setCurrentMonth] = useState(() => startOfMonth(new Date()));
+  const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
+  const [viewMode, setViewMode] = useState<'month' | 'week' | 'agenda'>('month');
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(CALENDAR_DARK_MODE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showSidePanel, setShowSidePanel] = useState<boolean>(true);
+  const [showMultiDayThreads, setShowMultiDayThreads] = useState<boolean>(true);
 
-  // 3 años de calendario: 12 meses atrás + mes actual + 24 meses adelante (suficiente para un ciclo universitario sin ser pesado)
-  const scrollRange = useMemo(() => {
-    return {
-       start: startOfWeek(startOfMonth(subMonths(new Date(), 12)), { weekStartsOn: 0 }),
-       end: endOfWeek(endOfMonth(addMonths(new Date(), 24)), { weekStartsOn: 0 })
-    };
+  const toggleDarkMode = useCallback(() => {
+    setIsDarkMode(prev => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(CALENDAR_DARK_MODE_KEY, String(next));
+      } catch {}
+      return next;
+    });
   }, []);
 
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -643,7 +674,7 @@ export const CalendarEvents: React.FC<CalendarEventsProps> = ({ user, notify }) 
       });
   }, [events, filterProceso, filterAudiencia, filterTipo, searchQuery]);
 
-  // Option 3: Mini-Métricas Mensuales
+  // Métricas del mes activo (actividades, feriados y plazos multi-día vigentes)
   const monthMetrics = useMemo(() => {
       const monthStart = startOfMonth(currentMonth);
       const monthEnd = endOfMonth(currentMonth);
@@ -651,50 +682,39 @@ export const CalendarEvents: React.FC<CalendarEventsProps> = ({ user, notify }) 
       const monthEvents = filteredEvents.filter(e => {
           const s = parseISO(e.start_date);
           const end = parseISO(e.end_date);
-          // Verificar si el evento cruza con este mes (empieza antes del fin de mes y termina después del inicio)
           return s <= monthEnd && end >= monthStart;
       });
 
       const feriados = monthEvents.filter(e => e.type === 'Feriado').length;
+      const plazos = monthEvents.filter(e => e.type !== 'Feriado' && e.start_date !== e.end_date).length;
       const actividades = monthEvents.length - feriados;
 
-      return { actividades, feriados };
+      return { actividades, feriados, plazos };
   }, [filteredEvents, currentMonth]);
 
-  // Option 1: Búsqueda Inteligente y Auto-Scroll
+  // Búsqueda Inteligente: saltar al mes y fecha del primer resultado
   useEffect(() => {
-      if (searchQuery && filteredEvents.length > 0) {
-          // Ordenar eventos para saltar al primero cronológicamente
-          const firstMatch = [...filteredEvents].sort((a,b) => a.start_date.localeCompare(b.start_date))[0];
+      if (searchQuery.trim() && filteredEvents.length > 0) {
+          const firstMatch = [...filteredEvents].sort((a, b) => a.start_date.localeCompare(b.start_date))[0];
           if (firstMatch) {
-              const matchMonth = startOfMonth(parseISO(firstMatch.start_date));
-              const key = format(matchMonth, 'yyyy-MM');
-              const el = monthRefs.current[key];
-              if (el && gridRef.current) {
-                  gridRef.current.scrollTo({
-                      top: el.offsetTop,
-                      behavior: 'smooth'
-                  });
-              }
+              const matchDate = parseISO(firstMatch.start_date);
+              setCurrentMonth(startOfMonth(matchDate));
+              setSelectedDate(matchDate);
           }
       }
-  }, [searchQuery]); // Depend deliberately only on search string changes.
+  }, [searchQuery]);
 
   useEffect(() => {
     fetchEvents();
-  }, []); // Only fetch entirely on mount and upon saving/deleting
+  }, []);
 
   const fetchEvents = async () => {
     setLoading(true);
     try {
-      // Obtenemos los eventos de toda la ventana disponible del scroll (-12 meses hasta +24 meses)
-      const start = format(scrollRange.start, 'yyyy-MM-dd');
-      const end = format(scrollRange.end, 'yyyy-MM-dd');
-
       const { data, error } = await supabase
         .from('eventos')
         .select('*')
-        .or(`start_date.lte.${end},end_date.gte.${start}`);
+        .order('start_date', { ascending: true });
 
       if (error) throw error;
 
@@ -1073,431 +1093,1505 @@ export const CalendarEvents: React.FC<CalendarEventsProps> = ({ user, notify }) 
   };
 
 
-  // Calendar Logic
-  const calendarDays = useMemo(() => {
-    return eachDayOfInterval({
-      start: scrollRange.start,
-      end: scrollRange.end,
-    });
-  }, [scrollRange]);
-
-  const handleScroll = useCallback(() => {
-    if (!gridRef.current) return;
-    const containerTop = gridRef.current.scrollTop;
-    
-    let closestMonth = '';
-    let minDistance = Infinity;
-
-    Object.entries(monthRefs.current).forEach(([key, el]: [string, any]) => {
-        if (el) {
-            const distance = Math.abs(el.offsetTop - containerTop);
-            if (distance < minDistance) {
-                minDistance = distance;
-                closestMonth = key;
-            }
-        }
-    });
-
-    if (closestMonth && closestMonth !== format(currentMonth, 'yyyy-MM')) {
-       setCurrentMonth(parseISO(`${closestMonth}-01`));
-    }
-  }, [currentMonth]);
-
-  const scrollToMonth = (date: Date) => {
-    const key = format(date, 'yyyy-MM');
-    const el = monthRefs.current[key];
-    if (el && gridRef.current) {
-        gridRef.current.scrollTo({
-            top: el.offsetTop,
-            behavior: 'smooth'
-        });
-    }
-    setCurrentMonth(date);
-  };
-
-  useEffect(() => {
-    setTimeout(() => {
-        scrollToMonth(new Date());
-    }, 100);
-  }, []);
-
-  const getEventsForDay = (day: Date) => {
-    return filteredEvents.filter(event => {
+  // Pre-parse filtered events once for O(1) lookups and smooth 60fps hover
+  const parsedFilteredEvents = useMemo(() => {
+    return filteredEvents.map((event) => {
       const start = parseISO(event.start_date);
       const end = parseISO(event.end_date);
-      return isWithinInterval(day, { start, end });
+      const isMultiDay = event.start_date !== event.end_date;
+      const totalDays = Math.max(1, differenceInCalendarDays(end, start) + 1);
+      return { event, start, end, isMultiDay, totalDays };
     });
+  }, [filteredEvents]);
+
+  const getEventsForDay = useCallback((day: Date) => {
+    return parsedFilteredEvents
+      .filter(({ start, end }) => isWithinInterval(day, { start, end }))
+      .map(({ event }) => event);
+  }, [parsedFilteredEvents]);
+
+  // Visible grid days for focused Month View (Lunes a Domingo)
+  const monthGridDays = useMemo(() => {
+    const start = startOfWeek(startOfMonth(currentMonth), { weekStartsOn: 1 });
+    const end = endOfWeek(endOfMonth(currentMonth), { weekStartsOn: 1 });
+    return eachDayOfInterval({ start, end });
+  }, [currentMonth]);
+
+  // Visible 7 days for Week View (Lunes a Domingo around selectedDate)
+  const weekDays = useMemo(() => {
+    const start = startOfWeek(selectedDate, { weekStartsOn: 1 });
+    const end = endOfWeek(selectedDate, { weekStartsOn: 1 });
+    return eachDayOfInterval({ start, end });
+  }, [selectedDate]);
+
+  // Map visible dates -> parsed event entries
+  const visibleEventsByDate = useMemo(() => {
+    const map = new Map<string, typeof parsedFilteredEvents>();
+    const targetDays = viewMode === 'week' ? weekDays : monthGridDays;
+    for (const day of targetDays) {
+      const key = format(day, 'yyyy-MM-dd');
+      const dayMatches = parsedFilteredEvents.filter(({ start, end }) =>
+        isWithinInterval(day, { start, end })
+      );
+      map.set(key, dayMatches);
+    }
+    return map;
+  }, [parsedFilteredEvents, monthGridDays, weekDays, viewMode]);
+
+  // Multi-day events spanning the current Week View
+  const weekMultiDayEvents = useMemo(() => {
+    if (weekDays.length === 0) return [];
+    const wStart = weekDays[0];
+    const wEnd = weekDays[weekDays.length - 1];
+    return parsedFilteredEvents.filter(
+      ({ isMultiDay, start, end }) => isMultiDay && start <= wEnd && end >= wStart
+    );
+  }, [parsedFilteredEvents, weekDays]);
+
+  // Selected Day Side-Panel Data (Eventos del día + Plazos Vigentes + Próximos)
+  const selectedDayData = useMemo(() => {
+    const allOnDay = parsedFilteredEvents.filter(({ start, end }) =>
+      isWithinInterval(selectedDate, { start, end })
+    );
+
+    const directEvents = allOnDay.filter(
+      ({ isMultiDay, start, end }) =>
+        !isMultiDay || isSameDay(start, selectedDate) || isSameDay(end, selectedDate)
+    );
+
+    const activeDeadlines = allOnDay
+      .filter(({ isMultiDay }) => isMultiDay)
+      .map((item) => {
+        const currentDayNum = Math.min(
+          item.totalDays,
+          Math.max(1, differenceInCalendarDays(selectedDate, item.start) + 1)
+        );
+        const daysRemaining = Math.max(0, differenceInCalendarDays(item.end, selectedDate));
+        const progress = Math.round((currentDayNum / item.totalDays) * 100);
+        return { ...item, currentDayNum, daysRemaining, progress };
+      })
+      .sort((a, b) => a.daysRemaining - b.daysRemaining);
+
+    const selectedDateKey = format(selectedDate, 'yyyy-MM-dd');
+    const upcoming = parsedFilteredEvents
+      .filter(({ event }) => event.start_date > selectedDateKey)
+      .sort((a, b) => a.event.start_date.localeCompare(b.event.start_date))
+      .slice(0, 6);
+
+    return { directEvents, activeDeadlines, upcoming };
+  }, [parsedFilteredEvents, selectedDate]);
+
+  // Agenda / Timeline grouped by month
+  const [agendaShowAllMonths, setAgendaShowAllMonths] = useState(false);
+  const agendaMonthGroups = useMemo(() => {
+    const activeMonthKey = format(currentMonth, 'yyyy-MM');
+    const relevant = parsedFilteredEvents
+      .filter(({ event }) => {
+        if (agendaShowAllMonths || searchQuery.trim() || filterProceso !== 'Todos') return true;
+        return event.end_date.slice(0, 7) >= activeMonthKey;
+      })
+      .sort((a, b) => a.event.start_date.localeCompare(b.event.start_date));
+
+    const groups = new Map<string, { monthDate: Date; label: string; items: typeof parsedFilteredEvents }>();
+    for (const item of relevant) {
+      const mKey = item.event.start_date.slice(0, 7);
+      if (!groups.has(mKey)) {
+        const mDate = parseISO(`${mKey}-01`);
+        groups.set(mKey, {
+          monthDate: mDate,
+          label: format(mDate, 'MMMM yyyy', { locale: es }),
+          items: [],
+        });
+      }
+      groups.get(mKey)!.items.push(item);
+    }
+    return Array.from(groups.entries());
+  }, [parsedFilteredEvents, currentMonth, agendaShowAllMonths, searchQuery, filterProceso]);
+
+  const availableYears = useMemo(() => {
+    const thisYear = new Date().getFullYear();
+    const yearSet = new Set<number>([thisYear - 2, thisYear - 1, thisYear, thisYear + 1, thisYear + 2, thisYear + 3]);
+    yearSet.add(currentMonth.getFullYear());
+    events.forEach((ev) => {
+      const y = parseInt((ev.start_date || '').slice(0, 4), 10);
+      if (!isNaN(y) && y >= 2020 && y <= 2035) yearSet.add(y);
+    });
+    return Array.from(yearSet).sort((a, b) => a - b);
+  }, [events, currentMonth]);
+
+  const hoveredParsedEvent = useMemo(
+    () => (hoveredEventId ? parsedFilteredEvents.find((item) => item.event.id === hoveredEventId) || null : null),
+    [hoveredEventId, parsedFilteredEvents]
+  );
+
+  // Navigation helpers
+  const navigatePrev = useCallback(() => {
+    if (viewMode === 'week') {
+      const next = subWeeks(selectedDate, 1);
+      setSelectedDate(next);
+      setCurrentMonth(startOfMonth(next));
+    } else {
+      const next = subMonths(currentMonth, 1);
+      setCurrentMonth(next);
+      if (!isSameMonth(selectedDate, next)) setSelectedDate(startOfMonth(next));
+    }
+  }, [viewMode, selectedDate, currentMonth]);
+
+  const navigateNext = useCallback(() => {
+    if (viewMode === 'week') {
+      const next = addWeeks(selectedDate, 1);
+      setSelectedDate(next);
+      setCurrentMonth(startOfMonth(next));
+    } else {
+      const next = addMonths(currentMonth, 1);
+      setCurrentMonth(next);
+      if (!isSameMonth(selectedDate, next)) setSelectedDate(startOfMonth(next));
+    }
+  }, [viewMode, selectedDate, currentMonth]);
+
+  const goToToday = useCallback(() => {
+    const today = new Date();
+    setCurrentMonth(startOfMonth(today));
+    setSelectedDate(today);
+  }, []);
+
+  const handleSelectMonthIndex = (monthIdx: number) => {
+    const next = new Date(currentMonth.getFullYear(), monthIdx, 1);
+    setCurrentMonth(next);
+    setSelectedDate(next);
+  };
+
+  const handleSelectYear = (year: number) => {
+    const next = new Date(year, currentMonth.getMonth(), 1);
+    setCurrentMonth(next);
+    setSelectedDate(next);
+  };
+
+  // Keyboard shortcuts: Escape closes fullscreen
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullScreen && !isModalOpen && !isExportModalOpen) {
+        setIsFullScreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullScreen, isModalOpen, isExportModalOpen]);
+
+  // Modal Open Helpers
+  const openCreateModalForDate = useCallback((day: Date) => {
+    const dateStr = format(day, 'yyyy-MM-dd');
+    setSelectedEvent(null);
+    setShowDeleteConfirm(false);
+    setFormData({
+      title: '',
+      description: '',
+      start_date: dateStr,
+      end_date: dateStr,
+      type: 'Evento',
+      color: '#0ea5e9',
+      proceso: filterProceso !== 'Todos' ? filterProceso : '',
+      audiencia: 'Público General',
+      lugar: '',
+      hora: '',
+      estado_evento: 'Programado',
+      personal_asignado: [],
+      colegios_itinerario: []
+    });
+    setStaffSearchTerm('');
+    setStaffSearchResults([]);
+    setShowStaffDropdown(false);
+    lastSelectedColegioRef.current = '';
+    setColegioSearchTerm('');
+    setColegioSearchResults([]);
+    setShowColegioDropdown(false);
+    setIsSearchingColegio(false);
+    setIsModalOpen(true);
+  }, [filterProceso]);
+
+  const openEditModal = useCallback((event: CalendarEvent) => {
+    setSelectedEvent(event);
+    setShowDeleteConfirm(false);
+    setFormData({
+      title: event.title,
+      description: event.description || '',
+      start_date: event.start_date,
+      end_date: event.end_date,
+      type: event.type,
+      color: event.color,
+      proceso: event.proceso || '',
+      audiencia: event.audiencia || 'Público General',
+      lugar: event.lugar || '',
+      hora: event.hora || '',
+      estado_evento: event.estado_evento || 'Programado',
+      personal_asignado: Array.isArray(event.personal_asignado) ? event.personal_asignado : [],
+      colegios_itinerario: Array.isArray(event.colegios_itinerario) ? event.colegios_itinerario : []
+    });
+    setStaffSearchTerm('');
+    setStaffSearchResults([]);
+    setShowStaffDropdown(false);
+    lastSelectedColegioRef.current = event.type === 'Visita a Colegios' ? (event.lugar || '') : '';
+    setColegioSearchTerm(event.type === 'Visita a Colegios' ? (event.lugar || '') : '');
+    setColegioSearchResults([]);
+    setShowColegioDropdown(false);
+    setIsSearchingColegio(false);
+    setIsModalOpen(true);
+  }, []);
+
+  const getEventVisuals = useCallback((event: CalendarEvent) => {
+    const processPalette = getProcessColor(event.proceso);
+    const typePalette = EVENT_TYPES.find((t) => t.label === event.type);
+
+    if (event.type === 'Feriado' && typePalette) {
+      return {
+        bg: isDarkMode ? typePalette.darkBg : typePalette.bg,
+        text: isDarkMode ? typePalette.darkText : typePalette.text,
+        border: isDarkMode ? typePalette.darkBorder : typePalette.border,
+        dot: typePalette.dot,
+      };
+    }
+
+    if (processPalette) {
+      return {
+        bg: isDarkMode ? processPalette.darkBg : processPalette.bg,
+        text: isDarkMode ? processPalette.darkText : processPalette.text,
+        border: isDarkMode ? processPalette.darkBorder : processPalette.border,
+        dot: processPalette.dot,
+      };
+    }
+
+    return {
+      bg: isDarkMode ? (typePalette?.darkBg || 'bg-slate-800') : (typePalette?.bg || 'bg-slate-200/80'),
+      text: isDarkMode ? (typePalette?.darkText || 'text-slate-200') : (typePalette?.text || 'text-slate-800'),
+      border: isDarkMode ? (typePalette?.darkBorder || 'border-slate-500') : (typePalette?.border || 'border-slate-500'),
+      dot: typePalette?.dot || 'bg-slate-500',
+    };
+  }, [isDarkMode]);
+
+  const hasActiveFilters = filterProceso !== 'Todos' || filterTipo !== 'Todos' || filterAudiencia !== 'Todas' || searchQuery.trim() !== '';
+
+  const resetFilters = () => {
+    setFilterProceso('Todos');
+    setFilterTipo('Todos');
+    setFilterAudiencia('Todas');
+    setSearchQuery('');
+  };
+
+  const todayDate = new Date();
+  const isViewingCurrentMonth = isSameMonth(currentMonth, todayDate);
+
+  // Theme tokens (Modo Claro Reposado vs Modo Oscuro)
+  const t = isDarkMode
+    ? {
+        canvas: 'bg-[#0B1120] text-slate-100',
+        surface: 'bg-[#111827] border-slate-700/80',
+        surfaceSubtle: 'bg-[#172033] border-slate-700/70',
+        headerBar: 'bg-[#0F172A] border-slate-700/80',
+        inputBg: 'bg-[#0B1120] border-slate-700 text-slate-100 placeholder:text-slate-500',
+        textPrimary: 'text-slate-100',
+        textSecondary: 'text-slate-400',
+        cellActive: 'bg-[#151E32] border-slate-700/70 hover:bg-[#1A2540]',
+        cellWeekend: 'bg-[#101828] border-slate-700/70 hover:bg-[#172238]',
+        cellOutside: 'bg-[#090E1A] border-slate-800/80 text-slate-600 hover:bg-[#0E1526]',
+        cellSelected: 'ring-2 ring-inset ring-rose-500 bg-rose-950/35',
+        dayHeaderBg: 'bg-[#0F172A] border-slate-700/80',
+        btnNeutral: 'bg-[#1A2438] border-slate-700 text-slate-200 hover:bg-[#23304A]',
+        pillBg: 'bg-slate-800/90 text-slate-300 border-slate-700',
+      }
+    : {
+        canvas: 'bg-[#E5E9F0] text-slate-800',
+        surface: 'bg-[#F4F6FA] border-slate-300',
+        surfaceSubtle: 'bg-[#EAEFF5] border-slate-300/90',
+        headerBar: 'bg-[#1E293B] border-slate-800',
+        inputBg: 'bg-[#FDFEFF] border-slate-300 text-slate-800 placeholder:text-slate-400',
+        textPrimary: 'text-slate-900',
+        textSecondary: 'text-slate-500',
+        cellActive: 'bg-[#F9FAFC] border-slate-300/90 hover:bg-[#EEF3FA]',
+        cellWeekend: 'bg-[#ECEFF5] border-slate-300/90 hover:bg-[#E2E8F2]',
+        cellOutside: 'bg-[#DCE2EC]/80 border-slate-300/80 text-slate-400 hover:bg-[#D3DBE8]',
+        cellSelected: 'ring-2 ring-inset ring-[#7B1523] bg-[#7B1523]/[0.07]',
+        dayHeaderBg: 'bg-[#E2E8F0] border-slate-300',
+        btnNeutral: 'bg-[#F8FAFC] border-slate-300 text-slate-700 hover:bg-slate-200/80',
+        pillBg: 'bg-slate-200/80 text-slate-700 border-slate-300',
+      };
+
+  const getStatusBadgeStyle = (estado?: string) => {
+    switch (estado) {
+      case 'Realizado':
+        return isDarkMode ? 'bg-emerald-950 text-emerald-300 border-emerald-700' : 'bg-emerald-100 text-emerald-800 border-emerald-300';
+      case 'En Curso':
+        return isDarkMode ? 'bg-amber-950 text-amber-300 border-amber-700' : 'bg-amber-100 text-amber-900 border-amber-300';
+      case 'Cancelado':
+        return isDarkMode ? 'bg-rose-950 text-rose-300 border-rose-700' : 'bg-rose-100 text-rose-800 border-rose-300';
+      default:
+        return isDarkMode ? 'bg-sky-950 text-sky-300 border-sky-700' : 'bg-sky-100 text-sky-800 border-sky-300';
+    }
   };
 
   return (
-    <div className={isFullScreen ? "fixed inset-0 z-[100] bg-slate-50 flex flex-col h-screen overflow-hidden p-4 gap-4" : "p-6 h-full flex flex-col gap-6 animate-in fade-in duration-500"}>
-       {isFullScreen && (
-           <div className="bg-white px-4 py-3 rounded-xl border border-slate-200 flex items-center justify-between shadow-sm shrink-0">
-               <h2 className="font-bold text-lg text-slate-800 flex items-center gap-2">
-                   <span className="material-symbols-outlined text-indigo-600">fullscreen</span>
-                   Modo Extendido - Agenda Institucional
-               </h2>
-               <button onClick={() => setIsFullScreen(false)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700 font-bold transition-colors text-sm flex items-center gap-2">
-                   <span className="material-symbols-outlined text-[18px]">close_fullscreen</span> Salir
-               </button>
-           </div>
-       )}
+    <div
+      className={
+        isFullScreen
+          ? `fixed inset-0 z-[100] flex flex-col h-screen overflow-hidden p-3 sm:p-4 gap-3 transition-colors duration-200 ${t.canvas}`
+          : `p-3 sm:p-5 h-full flex flex-col gap-3.5 animate-in fade-in duration-300 transition-colors ${t.canvas}`
+      }
+    >
+      {/* BARRA SUPERIOR PRINCIPAL (Header Institucional + Navegación de Mes + Acciones) */}
+      <div className={`rounded-2xl border shadow-sm shrink-0 overflow-hidden ${t.surface}`}>
+        {/* Fila 1: Identidad, Selector de Mes/Año Prominente y Botones de Control */}
+        <div className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b ${t.headerBar} text-white`}>
+          {/* Izquierda: Identidad + Switcher de Vistas */}
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <div className="size-10 rounded-xl bg-[#7B1523] border border-rose-400/30 text-white flex items-center justify-center shadow-md shrink-0">
+                <span className="material-symbols-outlined text-xl">calendar_month</span>
+              </div>
+              <div className="leading-tight">
+                <h2 className="text-base sm:text-lg font-black uppercase tracking-tight text-white">
+                  Agenda Institucional
+                </h2>
+                <p className="text-[10px] font-bold text-slate-300 uppercase tracking-widest">
+                  Dirección de Admisión • UNSAAC
+                </p>
+              </div>
+            </div>
 
-      <div className={`flex flex-1 overflow-hidden ${isFullScreen ? 'flex-row gap-4' : 'flex-col gap-6'}`}>
-          <div className={`${isFullScreen ? 'w-64 flex-col justify-start items-stretch bg-white p-4 rounded-xl border border-slate-200 shadow-sm shrink-0 overflow-y-auto' : 'flex flex-col xl:flex-row xl:items-center justify-between shrink-0'} flex gap-4`}>
-             {!isFullScreen && (
-                 <div className="flex items-center gap-4 shrink-0">
-                    <div className="size-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-200">
-                      <span className="material-symbols-outlined text-2xl">calendar_today</span>
-                    </div>
-                    <div>
-                      <h2 className="text-2xl font-black text-slate-900 uppercase tracking-tighter">Agenda Institucional</h2>
-                      <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Calendarización de eventos y procesos</p>
-                    </div>
-                 </div>
-             )}
-
-             {isFullScreen && (
-                  <div className="mb-2 shrink-0">
-                    <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest leading-tight">Filtros y Controles</h3>
-                  </div>
-             )}
-
-             <div className={`flex bg-white ${isFullScreen ? 'flex-col gap-3 rounded-none p-0 border-0 shadow-none' : 'rounded-2xl p-1 border border-slate-200 shadow-sm overflow-x-auto min-w-0'}`}>
-                 <div className={`flex flex-col ${isFullScreen ? 'gap-3 w-full' : 'sm:flex-row md:items-center min-w-max gap-2 px-3 py-1'}`}>
-                     <div className={`flex items-center gap-2 ${isFullScreen ? 'w-full bg-slate-50 p-2 rounded-lg' : 'border-r border-slate-100 pr-4'}`}>
-                          <span className="material-symbols-outlined text-slate-400 text-sm">search</span>
-                          <input
-                              type="text"
-                              placeholder="Buscar evento..."
-                              value={searchQuery}
-                              onChange={(e) => setSearchQuery(e.target.value)}
-                              className={`text-xs font-black uppercase tracking-widest text-slate-600 outline-none bg-transparent placeholder:text-slate-300 transition-all ${isFullScreen ? 'w-full' : 'w-32 focus:w-48'}`}
-                          />
-                     </div>
-                     <div className={`flex items-center gap-2 ${isFullScreen ? 'w-full bg-slate-50 p-2 rounded-lg' : 'border-r border-slate-100 pr-4 pl-2'}`}>
-                          <span className="material-symbols-outlined text-slate-400 text-sm">filter_alt</span>
-                          <select 
-                             value={filterProceso}
-                             onChange={(e) => setFilterProceso(e.target.value)}
-                             className="text-xs font-black uppercase tracking-widest text-slate-600 outline-none bg-transparent cursor-pointer w-full truncate"
-                          >
-                              {procesosUnicos.map(p => (
-                                  <option key={p} value={p}>{p === 'Todos' ? 'Todos los Procesos' : p}</option>
-                              ))}
-                          </select>
-                     </div>
-                     <div className={`flex items-center gap-2 ${isFullScreen ? 'w-full bg-slate-50 p-2 rounded-lg' : 'border-r border-slate-100 pr-4 pl-2'}`}>
-                          <span className="material-symbols-outlined text-slate-400 text-sm">category</span>
-                          <select 
-                             value={filterTipo}
-                             onChange={(e) => setFilterTipo(e.target.value)}
-                             className="text-xs font-black uppercase tracking-widest text-slate-600 outline-none bg-transparent cursor-pointer w-full"
-                          >
-                              <option value="Todos">Todos los Tipos</option>
-                              {EVENT_TYPES.map(t => (
-                                  <option key={t.label} value={t.label}>{t.label}</option>
-                              ))}
-                          </select>
-                     </div>
-                     <div className={`flex items-center gap-2 ${isFullScreen ? 'w-full bg-slate-50 p-2 rounded-lg' : 'pl-2'}`}>
-                          <span className="material-symbols-outlined text-slate-400 text-sm">group</span>
-                          <select 
-                             value={filterAudiencia}
-                             onChange={(e) => setFilterAudiencia(e.target.value)}
-                             className="text-xs font-black uppercase tracking-widest text-slate-600 outline-none bg-transparent cursor-pointer w-full"
-                          >
-                              <option value="Todas">Todas las Audiencias</option>
-                              <option value="Público General">Público General</option>
-                              <option value="Personal Interno">Personal Interno</option>
-                          </select>
-                     </div>
-                 </div>
-             </div>
-
-             <div className={`flex items-center justify-between border-slate-200 bg-white min-w-0 ${isFullScreen ? 'mt-4 pt-4 border-t flex-col-reverse gap-4 p-0 shadow-none' : 'gap-2 p-1 rounded-2xl border shadow-sm shrink-0'}`}>
-                 <div className={`flex items-center justify-between ${isFullScreen ? 'w-full bg-slate-50 rounded-xl p-1 shadow-sm' : ''}`}>
-                     <button 
-                         onClick={() => scrollToMonth(subMonths(currentMonth, 1))}
-                         className={`p-2 hover:bg-slate-50 rounded-xl transition-colors text-slate-600 shrink-0 ${isFullScreen ? 'hover:bg-white' : ''}`}
-                     >
-                         <span className="material-symbols-outlined">chevron_left</span>
-                     </button>
-                     <div className="flex flex-col items-center justify-center px-1 py-1 truncate flex-1 min-w-0">
-                         <h3 className="text-sm font-black text-slate-700 uppercase tracking-widest text-center w-full">
-                             {format(currentMonth, 'MMMM yyyy', { locale: es })}
-                         </h3>
-                         {!isFullScreen && (
-                           <div className="flex items-center gap-2 mt-0.5 truncate max-w-full overflow-hidden">
-                               <span className="text-[9px] font-bold text-indigo-500 uppercase tracking-widest bg-indigo-50 px-1.5 py-0.5 rounded-md truncate">
-                                   {monthMetrics.actividades} Act.
-                               </span>
-                               {(monthMetrics.feriados > 0) && (
-                                   <span className="text-[9px] font-bold text-rose-500 uppercase tracking-widest bg-rose-50 px-1.5 py-0.5 rounded-md truncate">
-                                       {monthMetrics.feriados} Fer.
-                                   </span>
-                               )}
-                           </div>
-                         )}
-                     </div>
-                     <button 
-                         onClick={() => scrollToMonth(addMonths(currentMonth, 1))}
-                         className={`p-2 hover:bg-slate-50 rounded-xl transition-colors text-slate-600 shrink-0 ${isFullScreen ? 'hover:bg-white' : ''}`}
-                     >
-                         <span className="material-symbols-outlined">chevron_right</span>
-                     </button>
-                 </div>
-                 
-                 {isFullScreen && (
-                    <div className="flex flex-col gap-2 w-full shrink-0">
-                        <div className="flex justify-between items-center py-2 px-3 bg-indigo-50 text-indigo-700 rounded-lg shadow-inner">
-                            <span className="text-[10px] font-black uppercase tracking-widest">Actividades</span>
-                            <span className="text-sm font-black">{monthMetrics.actividades}</span>
-                        </div>
-                        {(monthMetrics.feriados > 0) && (
-                           <div className="flex justify-between items-center py-2 px-3 bg-rose-50 text-rose-700 rounded-lg shadow-inner">
-                               <span className="text-[10px] font-black uppercase tracking-widest">Feriados</span>
-                               <span className="text-sm font-black">{monthMetrics.feriados}</span>
-                           </div>
-                        )}
-                    </div>
-                 )}
-             </div>
-
-             <div className={`flex ${isFullScreen ? 'flex-col gap-2 mt-auto pt-4 border-t border-slate-100 shrink-0' : 'items-center gap-3 shrink-0'}`}>
-                 {!isFullScreen && (
-                     <button 
-                         onClick={() => setIsFullScreen(true)}
-                         className="h-12 px-4 bg-slate-800 text-white rounded-2xl text-xs font-black uppercase tracking-widest hover:bg-slate-900 shadow-lg shadow-slate-200 transition-all flex items-center justify-center gap-2"
-                         title="Pantalla Completa"
-                     >
-                         <span className="material-symbols-outlined text-[18px]">fullscreen</span>
-                     </button>
-                 )}
-                 <button 
-                     onClick={() => {
-                        setExportStartMonth(format(currentMonth, 'yyyy-MM'));
-                        setExportEndMonth(format(addMonths(currentMonth, 1), 'yyyy-MM'));
-                        setIsExportModalOpen(true);
-                     }}
-                     className={`h-12 leading-none bg-white border-2 border-slate-100 text-slate-600 rounded-2xl text-xs font-black uppercase tracking-widest hover:bg-slate-50 transition-all flex items-center justify-center gap-2 ${isFullScreen ? 'w-full px-2' : 'px-6'}`}
-                 >
-                     <span className="material-symbols-outlined text-[18px]">picture_as_pdf</span>
-                     {!isFullScreen && <span>Reporte PDF</span>}
-                     {isFullScreen && <span>Exportar</span>}
-                 </button>
-                 <button 
-                     onClick={() => {
-                         setSelectedEvent(null);
-                         setFormData({
-                             title: '',
-                             description: '',
-                             start_date: format(new Date(), 'yyyy-MM-dd'),
-                             end_date: format(new Date(), 'yyyy-MM-dd'),
-                             type: 'Evento',
-                             color: '#0ea5e9',
-                             proceso: '',
-                             audiencia: 'Público General',
-                             lugar: '',
-                             hora: '',
-                             estado_evento: 'Programado',
-                             personal_asignado: [],
-                             colegios_itinerario: []
-                         });
-                         setStaffSearchTerm('');
-                         setStaffSearchResults([]);
-                         setShowStaffDropdown(false);
-                         setIsModalOpen(true);
-                     }}
-                     className={`h-12 leading-none bg-indigo-600 text-white rounded-2xl text-xs font-black uppercase tracking-widest shadow-lg shadow-indigo-200 active:scale-95 transition-all flex items-center justify-center gap-2 ${isFullScreen ? 'w-full px-2' : 'px-6'}`}
-                 >
-                     <span className="material-symbols-outlined text-[18px]">add</span>
-                     {!isFullScreen && <span>Nuevo Evento</span>}
-                     {isFullScreen && <span>Nuevo</span>}
-                 </button>
-             </div>
+            {/* Selector de Vista: Mes / Semana / Cronograma */}
+            <div className="flex items-center bg-slate-900/70 p-1 rounded-xl border border-slate-700/80 ml-0 sm:ml-2">
+              {(
+                [
+                  { id: 'month', label: 'Mes', icon: 'calendar_view_month' },
+                  { id: 'week', label: 'Semana', icon: 'view_week' },
+                  { id: 'agenda', label: 'Cronograma', icon: 'view_agenda' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setViewMode(tab.id)}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+                    viewMode === tab.id
+                      ? 'bg-[#7B1523] text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]">{tab.icon}</span>
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex-1 min-h-0 min-w-0 bg-white rounded-[32px] border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-        {/* Day Headers */}
-        <div className="grid grid-cols-[0.5fr_1fr_1fr_1fr_1fr_1fr_1fr] border-b border-slate-100 shrink-0">
-          {['dom', 'lun', 'mar', 'mie', 'jue', 'vie', 'sab'].map((day) => (
-            <div key={day} className="py-4 text-center">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">{day}</span>
+          {/* Centro: Navegación Inequívoca de Mes / Año + Botón HOY */}
+          <div className="flex items-center gap-1.5 sm:gap-2 bg-slate-900/75 px-2 py-1.5 rounded-xl border border-slate-700/90">
+            <button
+              type="button"
+              onClick={navigatePrev}
+              className="size-8 rounded-lg hover:bg-slate-700/80 text-slate-200 flex items-center justify-center transition-colors"
+              title={viewMode === 'week' ? 'Semana anterior' : 'Mes anterior'}
+            >
+              <span className="material-symbols-outlined text-[20px]">chevron_left</span>
+            </button>
+
+            <div className="flex items-center gap-1.5 px-1">
+              <select
+                value={currentMonth.getMonth()}
+                onChange={(e) => handleSelectMonthIndex(Number(e.target.value))}
+                aria-label="Seleccionar mes"
+                className="bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border border-slate-600/80 outline-none cursor-pointer transition-colors"
+              >
+                {MONTH_NAMES_ES.map((mName, idx) => (
+                  <option key={mName} value={idx} className="bg-slate-900 text-white">
+                    {mName.toUpperCase()}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={currentMonth.getFullYear()}
+                onChange={(e) => handleSelectYear(Number(e.target.value))}
+                aria-label="Seleccionar año"
+                className="bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs sm:text-sm font-black px-2 py-1 rounded-lg border border-slate-600/80 outline-none cursor-pointer transition-colors"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr} className="bg-slate-900 text-white">
+                    {yr}
+                  </option>
+                ))}
+              </select>
             </div>
-          ))}
+
+            <button
+              type="button"
+              onClick={navigateNext}
+              className="size-8 rounded-lg hover:bg-slate-700/80 text-slate-200 flex items-center justify-center transition-colors"
+              title={viewMode === 'week' ? 'Semana siguiente' : 'Mes siguiente'}
+            >
+              <span className="material-symbols-outlined text-[20px]">chevron_right</span>
+            </button>
+
+            <div className="h-5 w-px bg-slate-700 mx-0.5" />
+
+            <button
+              type="button"
+              onClick={goToToday}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1 ${
+                isViewingCurrentMonth && isSameDay(selectedDate, todayDate)
+                  ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-slate-700 hover:bg-slate-600 text-white'
+              }`}
+              title="Ir a la fecha de hoy"
+            >
+              <span className="material-symbols-outlined text-[14px]">today</span>
+              <span>Hoy</span>
+            </button>
+          </div>
+
+          {/* Derecha: Tema Oscuro/Claro, Panel Lateral, Pantalla Completa, PDF, Nuevo */}
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-100 text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors"
+              title={isDarkMode ? 'Cambiar a Modo Claro Reposado' : 'Activar Modo Oscuro (Descanso Visual)'}
+            >
+              <span className="material-symbols-outlined text-[17px] text-amber-300">
+                {isDarkMode ? 'light_mode' : 'dark_mode'}
+              </span>
+              <span className="hidden 2xl:inline">{isDarkMode ? 'Claro' : 'Oscuro'}</span>
+            </button>
+
+            {viewMode === 'month' && (
+              <button
+                type="button"
+                onClick={() => setShowSidePanel((prev) => !prev)}
+                className={`h-9 px-2.5 rounded-xl border text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors ${
+                  showSidePanel
+                    ? 'bg-slate-700 border-slate-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+                title={showSidePanel ? 'Ocultar panel lateral de agenda' : 'Mostrar panel lateral de agenda'}
+              >
+                <span className="material-symbols-outlined text-[17px]">right_panel_open</span>
+                <span className="hidden 2xl:inline">Panel</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsFullScreen((prev) => !prev)}
+              className="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-200 flex items-center justify-center transition-colors"
+              title={isFullScreen ? 'Salir de Pantalla Completa (Esc)' : 'Pantalla Completa'}
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                {isFullScreen ? 'close_fullscreen' : 'fullscreen'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setExportStartMonth(format(currentMonth, 'yyyy-MM'));
+                setExportEndMonth(format(addMonths(currentMonth, 1), 'yyyy-MM'));
+                setIsExportModalOpen(true);
+              }}
+              className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-100 text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors"
+              title="Exportar calendario mensual en PDF"
+            >
+              <span className="material-symbols-outlined text-[17px] text-rose-400">picture_as_pdf</span>
+              <span className="hidden md:inline">PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openCreateModalForDate(selectedDate)}
+              className="h-9 px-3.5 rounded-xl bg-[#7B1523] hover:bg-[#961B2C] text-white text-[11px] font-black uppercase tracking-wider shadow-md flex items-center gap-1.5 active:scale-95 transition-all"
+            >
+              <span className="material-symbols-outlined text-[17px]">add</span>
+              <span>Nuevo Evento</span>
+            </button>
+          </div>
         </div>
 
-        {/* Calendar Grid */}
-        <div 
-            ref={gridRef}
-            onScroll={handleScroll}
-            className="flex-1 overflow-y-auto min-h-0 grid grid-cols-[0.5fr_1fr_1fr_1fr_1fr_1fr_1fr] border-slate-100 relative"
-        >
-          {calendarDays.map((day, idx) => {
-            const dayEvents = getEventsForDay(day);
-            const isToday = isSameDay(day, new Date());
-            const isFirstDayOfMonth = day.getDate() === 1;
-            const monthKey = format(day, 'yyyy-MM');
-            
-            const isSunday = day.getDay() === 0;
-            const isAlternateMonth = day.getMonth() % 2 !== 0;
+        {/* Fila 2: Filtros compactos + Métricas del mes + Control de Hilos Multi-día */}
+        <div className={`px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${t.surfaceSubtle}`}>
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+            {/* Buscador */}
+            <div className={`flex items-center gap-1.5 px-2.5 h-8 rounded-lg border ${t.inputBg} min-w-[170px] sm:w-52`}>
+              <span className={`material-symbols-outlined text-[16px] ${t.textSecondary}`}>search</span>
+              <input
+                type="text"
+                placeholder="Buscar evento o lugar..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full text-xs font-bold bg-transparent outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="text-slate-400 hover:text-rose-500"
+                >
+                  <span className="material-symbols-outlined text-[14px]">close</span>
+                </button>
+              )}
+            </div>
 
-            let bgColorClass = isAlternateMonth ? 'bg-slate-100' : 'bg-white';
-            if (isSunday) {
-                // Domingo más oscuro para marcar diferencia y que no se usa.
-                bgColorClass = isAlternateMonth ? 'bg-slate-200' : 'bg-slate-50';
-            }
-
-            return (
-              <div 
-                key={day.toString()} 
-                ref={isFirstDayOfMonth ? (el) => { monthRefs.current[monthKey] = el; } : null}
-                className={`min-h-[120px] p-2 border-r border-b border-slate-100 relative group transition-colors hover:brightness-95 ${bgColorClass}`}
+            {/* Filtro Proceso */}
+            <div className={`flex items-center gap-1 px-2 h-8 rounded-lg border ${t.inputBg}`}>
+              <span className={`material-symbols-outlined text-[15px] ${t.textSecondary}`}>filter_alt</span>
+              <select
+                value={filterProceso}
+                onChange={(e) => setFilterProceso(e.target.value)}
+                className="text-[11px] font-extrabold uppercase bg-transparent outline-none cursor-pointer max-w-[160px] truncate"
               >
-                <div className="flex justify-between items-center mb-1">
-                  <span className={`px-2 py-1 min-w-[28px] text-center rounded-full text-[11px] font-black transition-all ${
-                    isToday 
-                        ? 'bg-indigo-600 text-white shadow-md' 
-                        : isFirstDayOfMonth ? 'text-indigo-600 bg-indigo-50' : 'text-slate-600'
-                  }`}>
-                    {isFirstDayOfMonth ? format(day, 'd MMM', { locale: es }).toUpperCase() : format(day, 'd')}
-                  </span>
-                  
-                  <button 
-                    onClick={() => {
-                        setSelectedEvent(null);
-                        setFormData({
-                            title: '',
-                            description: '',
-                            start_date: format(day, 'yyyy-MM-dd'),
-                            end_date: format(day, 'yyyy-MM-dd'),
-                            type: 'Evento',
-                            color: '#0ea5e9',
-                            proceso: '',
-                            audiencia: 'Público General',
-                            lugar: '',
-                            hora: '',
-                            estado_evento: 'Programado',
-                            personal_asignado: [],
-                            colegios_itinerario: []
-                        });
-                        setStaffSearchTerm('');
-                        setStaffSearchResults([]);
-                        setShowStaffDropdown(false);
-                        setColegioSearchTerm('');
-                        setColegioSearchResults([]);
-                        setShowColegioDropdown(false);
-                        setIsSearchingColegio(false);
-                        setIsModalOpen(true);
-                    }}
-                    className="p-1 text-slate-200 hover:text-indigo-600 opacity-0 group-hover:opacity-100 transition-opacity relative group/btn"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">add</span>
-                    <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2 py-1 bg-slate-800 text-white text-[10px] whitespace-nowrap rounded font-bold opacity-0 group-hover/btn:opacity-100 pointer-events-none transition-opacity z-10 shadow-lg">
-                        {format(day, "d MMM", { locale: es }).toUpperCase()}
+                {procesosUnicos.map((p) => (
+                  <option key={p} value={p} className={isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}>
+                    {p === 'Todos' ? 'Todos los Procesos' : p}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Filtro Tipo */}
+            <div className={`flex items-center gap-1 px-2 h-8 rounded-lg border ${t.inputBg}`}>
+              <span className={`material-symbols-outlined text-[15px] ${t.textSecondary}`}>category</span>
+              <select
+                value={filterTipo}
+                onChange={(e) => setFilterTipo(e.target.value)}
+                className="text-[11px] font-extrabold uppercase bg-transparent outline-none cursor-pointer"
+              >
+                <option value="Todos" className={isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}>
+                  Todos los Tipos
+                </option>
+                {EVENT_TYPES.map((et) => (
+                  <option key={et.label} value={et.label} className={isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}>
+                    {et.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Filtro Audiencia */}
+            <div className={`flex items-center gap-1 px-2 h-8 rounded-lg border ${t.inputBg}`}>
+              <span className={`material-symbols-outlined text-[15px] ${t.textSecondary}`}>group</span>
+              <select
+                value={filterAudiencia}
+                onChange={(e) => setFilterAudiencia(e.target.value)}
+                className="text-[11px] font-extrabold uppercase bg-transparent outline-none cursor-pointer"
+              >
+                <option value="Todas" className={isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}>
+                  Todas las Audiencias
+                </option>
+                <option value="Público General" className={isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}>
+                  Público General
+                </option>
+                <option value="Personal Interno" className={isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}>
+                  Personal Interno
+                </option>
+              </select>
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className={`h-8 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-colors ${isDarkMode ? 'text-rose-300' : 'text-rose-700'}`}
+              >
+                <span className="material-symbols-outlined text-[14px]">filter_alt_off</span>
+                Limpiar
+              </button>
+            )}
+          </div>
+
+          {/* Métricas del Mes + Control de Micro-hilos Multi-día */}
+          <div className="flex items-center gap-2 flex-wrap">
+            {viewMode === 'month' && (
+              <button
+                type="button"
+                onClick={() => setShowMultiDayThreads((prev) => !prev)}
+                className={`h-7 px-2.5 rounded-lg border text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors ${
+                  showMultiDayThreads
+                    ? isDarkMode
+                      ? 'bg-teal-950/80 border-teal-600/60 text-teal-300'
+                      : 'bg-teal-100 border-teal-400 text-teal-900'
+                    : t.btnNeutral
+                }`}
+                title="Mostrar u ocultar líneas delgadas de 3px en los días intermedios de plazos largos"
+              >
+                <span className="material-symbols-outlined text-[14px]">linear_scale</span>
+                <span>Hilos multi-día: {showMultiDayThreads ? 'Visibles' : 'Solo hover'}</span>
+              </button>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <span className={`px-2 py-1 rounded-lg border text-[10px] font-black uppercase tracking-wider ${
+                isDarkMode ? 'bg-indigo-950/80 border-indigo-700/70 text-indigo-200' : 'bg-indigo-100 border-indigo-300 text-indigo-900'
+              }`}>
+                {monthMetrics.actividades} Act.
+              </span>
+              {monthMetrics.plazos > 0 && (
+                <span className={`px-2 py-1 rounded-lg border text-[10px] font-black uppercase tracking-wider ${
+                  isDarkMode ? 'bg-emerald-950/80 border-emerald-700/70 text-emerald-200' : 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                }`}>
+                  {monthMetrics.plazos} Plazos
+                </span>
+              )}
+              {monthMetrics.feriados > 0 && (
+                <span className={`px-2 py-1 rounded-lg border text-[10px] font-black uppercase tracking-wider ${
+                  isDarkMode ? 'bg-purple-950/80 border-purple-700/70 text-purple-200' : 'bg-purple-100 border-purple-300 text-purple-900'
+                }`}>
+                  {monthMetrics.feriados} Fer.
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ÁREA PRINCIPAL DE CONTENIDO */}
+      <div className="flex-1 min-h-0 flex gap-3.5 overflow-hidden">
+        {/* ==================== VISTA 1: MES ENFOCADO (LUNES A DOMINGO) ==================== */}
+        {viewMode === 'month' && (
+          <>
+            <div className={`flex-1 min-w-0 min-h-0 rounded-2xl border shadow-sm overflow-hidden flex flex-col ${t.surface}`}>
+              {/* Sub-barra de mes + indicador interactivo al pasar el mouse sobre un plazo */}
+              <div className={`px-4 py-2 border-b flex items-center justify-between gap-2 shrink-0 ${t.dayHeaderBg}`}>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="size-2.5 rounded-full bg-[#7B1523] shrink-0" />
+                  <h3 className={`text-sm sm:text-base font-black uppercase tracking-wider truncate ${t.textPrimary}`}>
+                    {format(currentMonth, 'MMMM yyyy', { locale: es })}
+                  </h3>
+                  {!isViewingCurrentMonth && (
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${t.pillBg}`}>
+                      Mes consultado
                     </span>
-                  </button>
+                  )}
                 </div>
 
-                <div className="space-y-0.5 overflow-y-auto max-h-[85px] scrollbar-hide py-1">
-                  {dayEvents.map((event) => {
-                      const isStart = isSameDay(parseISO(event.start_date), day);
-                      const isEnd = isSameDay(parseISO(event.end_date), day);
-                      const isMultiDay = event.start_date !== event.end_date;
-                      
-                      const isMiddleDay = isMultiDay && !isStart && !isEnd;
-                      const isHovered = hoveredEventId === event.id;
+                {/* Indicador live del evento multi-día enfocado con hover */}
+                {hoveredParsedEvent ? (
+                  <div className={`hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg border text-[11px] font-bold animate-in fade-in duration-150 max-w-[60%] ${
+                    isDarkMode ? 'bg-slate-800 border-slate-600 text-slate-100' : 'bg-white border-slate-300 text-slate-800 shadow-xs'
+                  }`}>
+                    <span className={`size-2.5 rounded-full shrink-0 ${getEventVisuals(hoveredParsedEvent.event).dot}`} />
+                    <span className="truncate uppercase font-black">{hoveredParsedEvent.event.title}</span>
+                    <span className={`text-[10px] shrink-0 font-mono ${t.textSecondary}`}>
+                      {hoveredParsedEvent.isMultiDay
+                        ? `${format(hoveredParsedEvent.start, 'dd MMM', { locale: es })} → ${format(hoveredParsedEvent.end, 'dd MMM', { locale: es })} (${hoveredParsedEvent.totalDays}d)`
+                        : format(hoveredParsedEvent.start, 'dd MMM yyyy', { locale: es })}
+                    </span>
+                  </div>
+                ) : (
+                  <span className={`hidden md:inline text-[10px] font-bold uppercase tracking-wider ${t.textSecondary}`}>
+                    Clic en un día para ver detalle • Doble clic o “+” para crear
+                  </span>
+                )}
+              </div>
 
-                      if (isMiddleDay && !isHovered) {
-                        return null;
-                      }
+              {/* Encabezados de días: Lunes a Domingo */}
+              <div className={`grid grid-cols-7 border-b shrink-0 ${t.dayHeaderBg}`}>
+                {WEEKDAY_HEADERS_MON.map((wd) => (
+                  <div
+                    key={wd.short}
+                    className={`py-2 text-center border-r last:border-r-0 ${isDarkMode ? 'border-slate-700/70' : 'border-slate-300/80'} ${
+                      wd.isWeekend
+                        ? isDarkMode
+                          ? 'bg-slate-900/70 text-rose-300'
+                          : 'bg-slate-300/60 text-[#7B1523]'
+                        : t.textSecondary
+                    }`}
+                  >
+                    <span className="text-[11px] font-black uppercase tracking-[0.16em] hidden sm:inline">
+                      {wd.full}
+                    </span>
+                    <span className="text-[11px] font-black uppercase tracking-wider sm:hidden">
+                      {wd.short}
+                    </span>
+                  </div>
+                ))}
+              </div>
 
-                      // Visual Styling Configuration
-                      const processPalette = getProcessColor(event.proceso);
-                      const typePalette = EVENT_TYPES.find(t => t.label === event.type);
-                      
-                      const bgClass = processPalette ? processPalette.bg : (typePalette?.bg || 'bg-slate-50');
-                      const textClass = processPalette ? processPalette.text : (typePalette?.text || 'text-slate-700');
-                      const borderClass = processPalette ? processPalette.border : (typePalette?.color.replace('bg-', 'border-') || 'border-slate-200');
-                      const middleDotClass = processPalette ? processPalette.dot : (typePalette?.color || 'bg-slate-300');
+              {/* Grilla de 35 o 42 celdas (ajustada al alto disponible sin scroll infinito confuso) */}
+              <div
+                className="flex-1 min-h-0 overflow-y-auto grid grid-cols-7"
+                style={{ gridAutoRows: 'minmax(112px, 1fr)' }}
+              >
+                {monthGridDays.map((day) => {
+                  const dayKey = format(day, 'yyyy-MM-dd');
+                  const dayEntries = visibleEventsByDate.get(dayKey) || [];
+                  const isCurrentMonthDay = isSameMonth(day, currentMonth);
+                  const isToday = isSameDay(day, todayDate);
+                  const isSelected = isSameDay(day, selectedDate);
+                  const dayOfWeek = day.getDay();
+                  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
-                      return (
+                  const hasHoliday = dayEntries.some(({ event }) => event.type === 'Feriado');
+
+                  // Separar micro-hilos intermedios de etiquetas puntuales/inicio/fin
+                  const middleThreadEntries = dayEntries.filter(
+                    ({ isMultiDay, start, end }) =>
+                      isMultiDay && !isSameDay(start, day) && !isSameDay(end, day)
+                  );
+                  const cardEntries = dayEntries.filter(
+                    ({ isMultiDay, start, end }) =>
+                      !isMultiDay || isSameDay(start, day) || isSameDay(end, day)
+                  );
+
+                  const isCellPartOfHovered =
+                    Boolean(hoveredEventId) && dayEntries.some(({ event }) => event.id === hoveredEventId);
+
+                  let cellClass = t.cellActive;
+                  if (!isCurrentMonthDay) {
+                    cellClass = t.cellOutside;
+                  } else if (hasHoliday) {
+                    cellClass = isDarkMode
+                      ? 'bg-purple-950/35 border-slate-700/70 hover:bg-purple-950/50'
+                      : 'bg-purple-100/55 border-slate-300/90 hover:bg-purple-100/80';
+                  } else if (isWeekend) {
+                    cellClass = t.cellWeekend;
+                  }
+
+                  const visibleCards = cardEntries.slice(0, 3);
+                  const overflowCount = Math.max(0, cardEntries.length - visibleCards.length);
+
+                  return (
+                    <div
+                      key={dayKey}
+                      onClick={() => {
+                        setSelectedDate(day);
+                        if (!isCurrentMonthDay) setCurrentMonth(startOfMonth(day));
+                      }}
+                      onDoubleClick={() => openCreateModalForDate(day)}
+                      className={`p-1.5 border-r border-b relative group flex flex-col cursor-pointer transition-all select-none ${cellClass} ${
+                        isSelected ? t.cellSelected : ''
+                      } ${
+                        isCellPartOfHovered
+                          ? isDarkMode
+                            ? 'ring-1 ring-inset ring-amber-400/70'
+                            : 'ring-1 ring-inset ring-indigo-500/70'
+                          : ''
+                      }`}
+                    >
+                      {/* Cabecera de celda: número + badge HOY + botón + */}
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            className={`inline-flex items-center justify-center min-w-[24px] h-6 px-1.5 rounded-lg text-xs font-black transition-colors ${
+                              isToday
+                                ? 'bg-[#7B1523] text-white shadow-sm'
+                                : !isCurrentMonthDay
+                                  ? isDarkMode
+                                    ? 'text-slate-600 text-[10px]'
+                                    : 'text-slate-400 text-[10px]'
+                                  : isSelected
+                                    ? isDarkMode
+                                      ? 'bg-rose-500/30 text-rose-200'
+                                      : 'bg-[#7B1523]/15 text-[#7B1523]'
+                                    : isWeekend
+                                      ? isDarkMode
+                                        ? 'text-rose-300/90'
+                                        : 'text-slate-600'
+                                      : t.textPrimary
+                            }`}
+                          >
+                            {!isCurrentMonthDay || day.getDate() === 1
+                              ? format(day, 'd MMM', { locale: es }).toUpperCase()
+                              : format(day, 'd')}
+                          </span>
+
+                          {isToday && (
+                            <span className={`text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded hidden xl:inline ${isDarkMode ? 'bg-rose-500/25 text-rose-200' : 'bg-[#7B1523]/15 text-[#7B1523]'}`}>
+                              HOY
+                            </span>
+                          )}
+                        </div>
+
                         <button
-                          key={event.id}
-                          onMouseEnter={() => setHoveredEventId(event.id)}
-                          onMouseLeave={() => setHoveredEventId(null)}
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSelectedEvent(event);
-                            setFormData({
-                              title: event.title,
-                              description: event.description || '',
-                              start_date: event.start_date,
-                              end_date: event.end_date,
-                              type: event.type,
-                              color: event.color,
-                              proceso: event.proceso || '',
-                              audiencia: event.audiencia || 'Público General',
-                              lugar: event.lugar || '',
-                              hora: event.hora || '',
-                              estado_evento: event.estado_evento || 'Programado',
-                              personal_asignado: Array.isArray(event.personal_asignado) ? event.personal_asignado : [],
-                              colegios_itinerario: Array.isArray(event.colegios_itinerario) ? event.colegios_itinerario : []
-                            });
-                            setStaffSearchTerm('');
-                            setStaffSearchResults([]);
-                            setShowStaffDropdown(false);
-                            lastSelectedColegioRef.current = event.type === 'Visita a Colegios' ? (event.lugar || '') : '';
-                            setColegioSearchTerm(event.type === 'Visita a Colegios' ? (event.lugar || '') : '');
-                            setColegioSearchResults([]);
-                            setShowColegioDropdown(false);
-                            setIsSearchingColegio(false);
-                            setIsModalOpen(true);
+                            setSelectedDate(day);
+                            openCreateModalForDate(day);
                           }}
-                          className={`w-full text-left rounded-md transition-all active:scale-95 flex items-start ${
-                             isMiddleDay ? 'px-1 py-0.5 justify-center items-center opacity-80 h-2 my-1' : 'px-2 py-1 uppercase hover:opacity-80'
-                          } ${bgClass} ${textClass} border-l-4 ${borderClass}`}
-                          title={event.title}
+                          className={`size-6 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity ${
+                            isDarkMode
+                              ? 'hover:bg-slate-700 text-slate-300'
+                              : 'hover:bg-[#7B1523] hover:text-white text-slate-500'
+                          }`}
+                          title={`Agregar evento el ${format(day, "d 'de' MMMM", { locale: es })}`}
                         >
-                          {isMiddleDay ? (
-                              <div className={`h-1 w-full rounded-full ${middleDotClass}`}></div>
-                          ) : (
-                              <span className="text-[10px] font-bold break-words whitespace-normal leading-tight w-full flex items-center flex-wrap gap-1">
-                                {isStart && isMultiDay && <span className="inline-block">▶</span>}
-                                {isEnd && isMultiDay && !isStart && <span className="inline-block">■</span>}
-                                {event.type === 'Visita a Colegios' && (
-                                  <span className="material-symbols-outlined text-[13px] text-violet-700 leading-none shrink-0" title="Visita a Colegio">school</span>
+                          <span className="material-symbols-outlined text-[15px]">add</span>
+                        </button>
+                      </div>
+
+                      {/* Franja de Micro-hilos (3px–5px) para días intermedios de eventos multi-día */}
+                      {middleThreadEntries.length > 0 && (
+                        <div className="flex flex-col gap-[3px] mb-1">
+                          {middleThreadEntries.map(({ event, start, end, totalDays }) => {
+                            const isHovered = hoveredEventId === event.id;
+                            if (!showMultiDayThreads && !isHovered) return null;
+                            const visuals = getEventVisuals(event);
+                            const isDimmed = Boolean(hoveredEventId) && !isHovered;
+
+                            return (
+                              <button
+                                key={`thread-${event.id}`}
+                                type="button"
+                                onMouseEnter={() => setHoveredEventId(event.id)}
+                                onMouseLeave={() => setHoveredEventId(null)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditModal(event);
+                                }}
+                                title={`${event.title} (${format(start, 'dd/MM')} al ${format(end, 'dd/MM')} • ${totalDays} días)`}
+                                className={`w-full rounded-full transition-all duration-150 ${visuals.dot} ${
+                                  isHovered
+                                    ? 'h-[7px] opacity-100 ring-2 ring-offset-1 ring-slate-400/60'
+                                    : isDimmed
+                                      ? 'h-[3px] opacity-25'
+                                      : isCurrentMonthDay
+                                        ? 'h-[4px] opacity-80 hover:opacity-100'
+                                        : 'h-[3px] opacity-40'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Etiquetas de Eventos Puntuales / Inicio / Fin */}
+                      <div className="space-y-1 flex-1 min-h-0">
+                        {visibleCards.map(({ event, start, end, isMultiDay }) => {
+                          const isStart = isSameDay(start, day);
+                          const isEnd = isSameDay(end, day);
+                          const isHovered = hoveredEventId === event.id;
+                          const isDimmed = Boolean(hoveredEventId) && !isHovered;
+                          const visuals = getEventVisuals(event);
+
+                          return (
+                            <button
+                              key={event.id}
+                              type="button"
+                              onMouseEnter={() => setHoveredEventId(event.id)}
+                              onMouseLeave={() => setHoveredEventId(null)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedDate(day);
+                                openEditModal(event);
+                              }}
+                              title={`${event.title}${event.hora ? ` • ${event.hora}` : ''}${event.lugar ? ` • ${event.lugar}` : ''}`}
+                              className={`w-full text-left px-1.5 py-1 rounded-md border-l-[3px] transition-all flex items-start gap-1 ${visuals.bg} ${visuals.text} ${visuals.border} ${
+                                isHovered
+                                  ? 'ring-2 ring-offset-1 ring-slate-400/70 scale-[1.01] z-10'
+                                  : isDimmed
+                                    ? 'opacity-40'
+                                    : isCurrentMonthDay
+                                      ? 'opacity-100 hover:brightness-95'
+                                      : 'opacity-65'
+                              }`}
+                            >
+                              <span className="text-[10px] font-extrabold leading-tight line-clamp-2 w-full">
+                                {isMultiDay && isStart && <span className="mr-0.5">▶</span>}
+                                {isMultiDay && isEnd && !isStart && <span className="mr-0.5">■</span>}
+                                {event.hora && (
+                                  <span className="opacity-75 font-mono text-[9px] mr-1">{event.hora}</span>
                                 )}
-                                {event.type === 'Gira Vocacional' && (
-                                  <span className="material-symbols-outlined text-[13px] text-teal-700 leading-none shrink-0" title="Gira Vocacional">alt_route</span>
-                                )}
-                                <span>{event.title}</span>
+                                <span className="uppercase">{event.title}</span>
                                 {event.personal_asignado && event.personal_asignado.length > 0 && (
-                                  <span 
-                                    className="inline-flex items-center text-[9px] font-black bg-black/10 text-slate-800 px-1 py-0.2 rounded shrink-0 leading-tight"
-                                    title={`${event.personal_asignado.length} personas asignadas`}
-                                  >
-                                    👥 {event.personal_asignado.length}
+                                  <span className="ml-1 inline-flex items-center text-[9px] font-black opacity-80">
+                                    👥{event.personal_asignado.length}
                                   </span>
                                 )}
                               </span>
-                          )}
-                        </button>
-                      );
-                  })}
-                </div>
+                            </button>
+                          );
+                        })}
+
+                        {overflowCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDate(day);
+                              setShowSidePanel(true);
+                            }}
+                            className={`w-full text-center py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider transition-colors ${
+                              isDarkMode
+                                ? 'bg-slate-800 hover:bg-slate-700 text-amber-300'
+                                : 'bg-slate-200/90 hover:bg-slate-300 text-slate-700'
+                            }`}
+                          >
+                            +{overflowCount} más
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
-      </div>
+            </div>
+
+            {/* PANEL LATERAL DERECHO: Agenda del Día Seleccionado + Plazos Vigentes + Próximos */}
+            {showSidePanel && (
+              <aside className={`hidden lg:flex w-[320px] xl:w-[350px] shrink-0 rounded-2xl border shadow-sm flex-col overflow-hidden ${t.surface}`}>
+                {/* Cabecera del Día Seleccionado */}
+                <div className={`px-4 py-3.5 border-b flex items-center justify-between gap-2 shrink-0 ${t.headerBar} text-white`}>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-rose-300">
+                        {format(selectedDate, 'EEEE', { locale: es })}
+                      </span>
+                      {isSameDay(selectedDate, todayDate) && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#7B1523] text-white text-[9px] font-black uppercase">
+                          Hoy
+                        </span>
+                      )}
+                    </div>
+                    <h4 className="text-base font-black capitalize truncate text-white">
+                      {format(selectedDate, "d 'de' MMMM yyyy", { locale: es })}
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCreateModalForDate(selectedDate)}
+                    className="size-9 rounded-xl bg-[#7B1523] hover:bg-[#961B2C] text-white flex items-center justify-center shadow-sm shrink-0 transition-colors"
+                    title="Nuevo evento en esta fecha"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">add</span>
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+                  {/* Bloque 1: Actividades Puntuales / Inicio / Fin del Día */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${t.textSecondary}`}>
+                        <span className={`material-symbols-outlined text-[15px] ${isDarkMode ? 'text-rose-400' : 'text-[#7B1523]'}`}>event_note</span>
+                        Agenda del Día ({selectedDayData.directEvents.length})
+                      </span>
+                    </div>
+
+                    {selectedDayData.directEvents.length === 0 ? (
+                      <div className={`p-3.5 rounded-xl border border-dashed text-center ${
+                        isDarkMode ? 'border-slate-700 bg-slate-900/40 text-slate-500' : 'border-slate-300 bg-slate-100/70 text-slate-500'
+                      }`}>
+                        <p className="text-xs font-bold">Sin eventos puntuales en esta fecha</p>
+                        <button
+                          type="button"
+                          onClick={() => openCreateModalForDate(selectedDate)}
+                          className={`mt-1.5 text-[11px] font-black hover:underline uppercase ${isDarkMode ? 'text-rose-400' : 'text-[#7B1523]'}`}
+                        >
+                          + Programar actividad
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {selectedDayData.directEvents.map(({ event, start, end, isMultiDay }) => {
+                          const visuals = getEventVisuals(event);
+                          const isStart = isSameDay(start, selectedDate);
+                          const isEnd = isSameDay(end, selectedDate);
+                          const isField = ['Visita a Colegios', 'Gira Vocacional', 'Feria Vocacional', 'Capacitación'].includes(event.type);
+
+                          return (
+                            <div
+                              key={event.id}
+                              onClick={() => openEditModal(event)}
+                              onMouseEnter={() => setHoveredEventId(event.id)}
+                              onMouseLeave={() => setHoveredEventId(null)}
+                              className={`p-3 rounded-xl border-l-4 border cursor-pointer transition-all hover:shadow-sm ${visuals.bg} ${visuals.border} ${
+                                isDarkMode ? 'border-r-slate-700/70 border-t-slate-700/70 border-b-slate-700/70' : 'border-r-slate-300/70 border-t-slate-300/70 border-b-slate-300/70'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className={`text-xs font-black uppercase leading-snug ${visuals.text}`}>
+                                  {isMultiDay && isStart ? '▶ INICIO: ' : isMultiDay && isEnd ? '■ FIN: ' : ''}
+                                  {event.title}
+                                </span>
+                                <span className={`text-[9px] font-black px-1.5 py-0.5 rounded border shrink-0 uppercase ${getStatusBadgeStyle(event.estado_evento)}`}>
+                                  {event.estado_evento || 'Programado'}
+                                </span>
+                              </div>
+
+                              <div className={`mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-bold ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                                <span className="inline-flex items-center gap-0.5">
+                                  <span className="material-symbols-outlined text-[13px]">label</span>
+                                  {event.type}
+                                </span>
+                                {event.hora && (
+                                  <span className="inline-flex items-center gap-0.5">
+                                    <span className="material-symbols-outlined text-[13px]">schedule</span>
+                                    {event.hora}
+                                  </span>
+                                )}
+                                {event.proceso && (
+                                  <span className="inline-flex items-center gap-0.5 truncate max-w-[160px]">
+                                    <span className="material-symbols-outlined text-[13px]">school</span>
+                                    {event.proceso}
+                                  </span>
+                                )}
+                              </div>
+
+                              {event.lugar && (
+                                <p className={`mt-1 text-[10px] font-bold truncate ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                                  📍 {event.lugar}
+                                </p>
+                              )}
+
+                              {(isField || (event.personal_asignado && event.personal_asignado.length > 0)) && (
+                                <div className={`mt-2 pt-1.5 border-t flex items-center justify-between gap-2 ${isDarkMode ? 'border-white/10' : 'border-black/10'}`}>
+                                  <span className={`text-[10px] font-black ${visuals.text}`}>
+                                    👥 {event.personal_asignado?.length || 0} comisionados
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      exportComisionPDF(event);
+                                    }}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase flex items-center gap-1 transition-colors ${
+                                      isDarkMode
+                                        ? 'bg-slate-900/70 hover:bg-slate-900 text-teal-300'
+                                        : 'bg-white/80 hover:bg-white text-slate-800 border border-slate-300'
+                                    }`}
+                                  >
+                                    <span className="material-symbols-outlined text-[13px]">picture_as_pdf</span>
+                                    {event.type === 'Gira Vocacional' ? 'Hoja Ruta' : 'Ficha PDF'}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bloque 2: Plazos Vigentes en esta Fecha (Multi-día con barra de progreso) */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${t.textSecondary}`}>
+                        <span className={`material-symbols-outlined text-[15px] ${isDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`}>timelapse</span>
+                        Plazos Vigentes ({selectedDayData.activeDeadlines.length})
+                      </span>
+                    </div>
+
+                    {selectedDayData.activeDeadlines.length === 0 ? (
+                      <p className={`text-[11px] font-bold px-3 py-2 rounded-xl border ${
+                        isDarkMode ? 'border-slate-800 bg-slate-900/40 text-slate-500' : 'border-slate-300/70 bg-slate-200/40 text-slate-500'
+                      }`}>
+                        No hay inscripciones ni giras de varios días activas en esta fecha.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {selectedDayData.activeDeadlines.map(({ event, start, end, currentDayNum, totalDays, daysRemaining, progress }) => {
+                          const visuals = getEventVisuals(event);
+                          return (
+                            <div
+                              key={`dl-${event.id}`}
+                              onClick={() => openEditModal(event)}
+                              onMouseEnter={() => setHoveredEventId(event.id)}
+                              onMouseLeave={() => setHoveredEventId(null)}
+                              className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
+                                isDarkMode
+                                  ? 'bg-[#172033] border-slate-700 hover:border-slate-500'
+                                  : 'bg-[#FDFEFF] border-slate-300 hover:border-slate-400 shadow-xs'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className={`size-2.5 rounded-full shrink-0 ${visuals.dot}`} />
+                                <p className={`text-[11px] font-black uppercase truncate flex-1 ${t.textPrimary}`}>
+                                  {event.title}
+                                </p>
+                              </div>
+
+                              <div className={`mt-1 flex items-center justify-between text-[10px] font-bold ${t.textSecondary}`}>
+                                <span>
+                                  {format(start, 'dd MMM', { locale: es })} → {format(end, 'dd MMM', { locale: es })}
+                                </span>
+                                <span className={daysRemaining <= 2 ? 'text-rose-500 font-black' : ''}>
+                                  {daysRemaining === 0 ? 'Vence hoy' : `Faltan ${daysRemaining}d`}
+                                </span>
+                              </div>
+
+                              <div className={`mt-1.5 h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-slate-800' : 'bg-slate-200'}`}>
+                                <div
+                                  className={`h-full rounded-full transition-all ${visuals.dot}`}
+                                  style={{ width: `${progress}%` }}
+                                />
+                              </div>
+                              <div className={`mt-1 text-[9px] font-bold uppercase tracking-wider ${t.textSecondary}`}>
+                                Día {currentDayNum} de {totalDays}{event.proceso ? ` • ${event.proceso}` : ''}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bloque 3: Próximos Eventos */}
+                  <div>
+                    <span className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 mb-2 ${t.textSecondary}`}>
+                      <span className="material-symbols-outlined text-[15px] text-amber-500">upcoming</span>
+                      Próximos Eventos
+                    </span>
+
+                    {selectedDayData.upcoming.length === 0 ? (
+                      <p className={`text-[11px] font-bold px-3 py-2 rounded-xl border ${
+                        isDarkMode ? 'border-slate-800 bg-slate-900/40 text-slate-500' : 'border-slate-300/70 bg-slate-200/40 text-slate-500'
+                      }`}>
+                        Sin eventos posteriores registrados.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {selectedDayData.upcoming.map(({ event, start }) => {
+                          const visuals = getEventVisuals(event);
+                          return (
+                            <button
+                              key={`up-${event.id}`}
+                              type="button"
+                              onClick={() => {
+                                setCurrentMonth(startOfMonth(start));
+                                setSelectedDate(start);
+                              }}
+                              className={`w-full text-left p-2 rounded-xl border flex items-center gap-2.5 transition-colors ${
+                                isDarkMode
+                                  ? 'bg-[#172033]/70 border-slate-800 hover:bg-[#1E2A42]'
+                                  : 'bg-[#FDFEFF] border-slate-300/80 hover:bg-slate-200/60'
+                              }`}
+                            >
+                              <div className={`w-10 py-1 rounded-lg text-center shrink-0 border ${
+                                isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-200/80 border-slate-300'
+                              }`}>
+                                <div className={`text-[9px] font-black uppercase leading-none ${isDarkMode ? 'text-rose-400' : 'text-[#7B1523]'}`}>
+                                  {format(start, 'MMM', { locale: es })}
+                                </div>
+                                <div className={`text-sm font-black leading-tight ${t.textPrimary}`}>
+                                  {format(start, 'd')}
+                                </div>
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className={`text-[11px] font-black uppercase truncate ${t.textPrimary}`}>
+                                  {event.title}
+                                </p>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                  <span className={`size-2 rounded-full shrink-0 ${visuals.dot}`} />
+                                  <span className={`text-[10px] font-bold truncate ${t.textSecondary}`}>
+                                    {event.type}{event.proceso ? ` • ${event.proceso}` : ''}
+                                  </span>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </aside>
+            )}
+          </>
+        )}
+
+        {/* ==================== VISTA 2: SEMANA DETALLADA (LUNES A DOMINGO) ==================== */}
+        {viewMode === 'week' && (
+          <div className={`flex-1 min-w-0 min-h-0 rounded-2xl border shadow-sm overflow-hidden flex flex-col ${t.surface}`}>
+            {/* Cabecera de Semana */}
+            <div className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${t.dayHeaderBg}`}>
+              <div className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full bg-[#7B1523]" />
+                <h3 className={`text-sm sm:text-base font-black uppercase tracking-wider ${t.textPrimary}`}>
+                  Semana del {format(weekDays[0], "d 'de' MMM", { locale: es })} al {format(weekDays[6], "d 'de' MMM yyyy", { locale: es })}
+                </h3>
+              </div>
+              <span className={`text-[11px] font-bold ${t.textSecondary}`}>
+                {weekMultiDayEvents.length} plazos continuos en esta semana
+              </span>
+            </div>
+
+            {/* Banda superior compacta de Plazos Continuos de la Semana */}
+            {weekMultiDayEvents.length > 0 && (
+              <div className={`px-4 py-2 border-b flex flex-wrap items-center gap-1.5 shrink-0 ${t.surfaceSubtle}`}>
+                <span className={`text-[10px] font-black uppercase tracking-wider mr-1 ${t.textSecondary}`}>
+                  Plazos continuos:
+                </span>
+                {weekMultiDayEvents.map(({ event, start, end }) => {
+                  const visuals = getEventVisuals(event);
+                  return (
+                    <button
+                      key={`wk-md-${event.id}`}
+                      type="button"
+                      onClick={() => openEditModal(event)}
+                      className={`px-2.5 py-1 rounded-lg border-l-4 text-[10px] font-black uppercase flex items-center gap-1.5 transition-all hover:brightness-95 ${visuals.bg} ${visuals.text} ${visuals.border}`}
+                    >
+                      <span>{event.title}</span>
+                      <span className="opacity-75 font-mono">
+                        ({format(start, 'dd/MM')}→{format(end, 'dd/MM')})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 7 Columnas de Días */}
+            <div className="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 overflow-y-auto">
+              {weekDays.map((day) => {
+                const dayKey = format(day, 'yyyy-MM-dd');
+                const dayEntries = (visibleEventsByDate.get(dayKey) || []).filter(
+                  ({ isMultiDay, start, end }) => !isMultiDay || isSameDay(start, day) || isSameDay(end, day)
+                );
+                const isToday = isSameDay(day, todayDate);
+                const isSelected = isSameDay(day, selectedDate);
+                const isWeekend = day.getDay() === 0 || day.getDay() === 6;
+
+                return (
+                  <div
+                    key={dayKey}
+                    onClick={() => setSelectedDate(day)}
+                    className={`border-r border-b flex flex-col min-h-[260px] ${
+                      isWeekend ? t.cellWeekend : t.cellActive
+                    } ${isSelected ? t.cellSelected : ''}`}
+                  >
+                    <div className={`px-3 py-2 border-b flex items-center justify-between ${
+                      isToday
+                        ? 'bg-[#7B1523] text-white border-[#7B1523]'
+                        : isDarkMode
+                          ? 'bg-slate-900/70 border-slate-700/80'
+                          : 'bg-slate-200/80 border-slate-300'
+                    }`}>
+                      <div>
+                        <div className={`text-[10px] font-black uppercase tracking-widest ${isToday ? 'text-rose-200' : t.textSecondary}`}>
+                          {format(day, 'EEEE', { locale: es })}
+                        </div>
+                        <div className={`text-sm font-black ${isToday ? 'text-white' : t.textPrimary}`}>
+                          {format(day, 'd MMM', { locale: es }).toUpperCase()}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedDate(day);
+                          openCreateModalForDate(day);
+                        }}
+                        className={`size-7 rounded-lg flex items-center justify-center transition-colors ${
+                          isToday
+                            ? 'bg-white/20 hover:bg-white/30 text-white'
+                            : isDarkMode
+                              ? 'hover:bg-slate-700 text-slate-300'
+                              : 'hover:bg-slate-300 text-slate-600'
+                        }`}
+                        title="Agregar evento"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">add</span>
+                      </button>
+                    </div>
+
+                    <div className="p-2 space-y-2 flex-1 overflow-y-auto">
+                      {dayEntries.length === 0 ? (
+                        <p className={`text-[11px] font-bold text-center py-6 opacity-50 ${t.textSecondary}`}>
+                          Libre
+                        </p>
+                      ) : (
+                        dayEntries.map(({ event, start, end, isMultiDay }) => {
+                          const visuals = getEventVisuals(event);
+                          return (
+                            <button
+                              key={event.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditModal(event);
+                              }}
+                              className={`w-full text-left p-2.5 rounded-xl border-l-4 transition-all hover:brightness-95 ${visuals.bg} ${visuals.text} ${visuals.border}`}
+                            >
+                              <div className="text-[11px] font-black uppercase leading-snug">
+                                {isMultiDay && isSameDay(start, day) ? '▶ ' : isMultiDay && isSameDay(end, day) ? '■ ' : ''}
+                                {event.title}
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-bold opacity-85">
+                                {event.hora && <span>🕒 {event.hora}</span>}
+                                <span>{event.type}</span>
+                              </div>
+                              {event.lugar && (
+                                <p className="mt-1 text-[10px] font-bold opacity-80 truncate">📍 {event.lugar}</p>
+                              )}
+                              {event.personal_asignado && event.personal_asignado.length > 0 && (
+                                <span className={`mt-1 inline-block text-[9px] font-black px-1.5 py-0.5 rounded ${isDarkMode ? 'bg-white/10' : 'bg-black/10'}`}>
+                                  👥 {event.personal_asignado.length} asignados
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== VISTA 3: CRONOGRAMA / LISTA POR MES ==================== */}
+        {viewMode === 'agenda' && (
+          <div className={`flex-1 min-w-0 min-h-0 rounded-2xl border shadow-sm overflow-hidden flex flex-col ${t.surface}`}>
+            <div className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${t.dayHeaderBg}`}>
+              <div className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full bg-[#7B1523]" />
+                <h3 className={`text-sm font-black uppercase tracking-wider ${t.textPrimary}`}>
+                  Cronograma de Actividades ({agendaMonthGroups.reduce((acc, [, g]) => acc + g.items.length, 0)} eventos)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAgendaShowAllMonths((prev) => !prev)}
+                className={`px-3 py-1 rounded-lg border text-[11px] font-black uppercase tracking-wider transition-colors ${t.btnNeutral}`}
+              >
+                {agendaShowAllMonths ? 'Mostrando todos los meses' : `Desde ${format(currentMonth, 'MMM yyyy', { locale: es })} (Ver historial completo)`}
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              {agendaMonthGroups.length === 0 ? (
+                <div className={`p-10 rounded-2xl border border-dashed text-center ${
+                  isDarkMode ? 'border-slate-700 text-slate-400' : 'border-slate-300 text-slate-500'
+                }`}>
+                  <span className="material-symbols-outlined text-4xl opacity-50 mb-2">event_busy</span>
+                  <p className="text-sm font-black uppercase">No se encontraron eventos para estos filtros</p>
+                </div>
+              ) : (
+                agendaMonthGroups.map(([mKey, group]) => {
+                  const feriadosCount = group.items.filter((i) => i.event.type === 'Feriado').length;
+                  return (
+                    <div key={mKey} className="space-y-2.5">
+                      {/* Separador Pegajoso Inequívoco de Mes */}
+                      <div className={`sticky top-0 z-10 px-4 py-2 rounded-xl border flex items-center justify-between shadow-xs ${
+                        isDarkMode
+                          ? 'bg-[#0F172A] border-slate-700 text-white'
+                          : 'bg-[#1E293B] border-slate-800 text-white'
+                      }`}>
+                        <div className="flex items-center gap-2.5">
+                          <span className="px-2 py-0.5 rounded bg-[#7B1523] text-white text-[10px] font-black uppercase">
+                            {format(group.monthDate, 'yyyy')}
+                          </span>
+                          <h4 className="text-sm font-black uppercase tracking-widest">
+                            {format(group.monthDate, 'MMMM', { locale: es })}
+                          </h4>
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] font-black uppercase">
+                          <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200">
+                            {group.items.length - feriadosCount} actividades
+                          </span>
+                          {feriadosCount > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-purple-500/30 text-purple-200">
+                              {feriadosCount} feriados
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 pl-1">
+                        {group.items.map(({ event, start, end, isMultiDay, totalDays }) => {
+                          const visuals = getEventVisuals(event);
+                          const isField = ['Visita a Colegios', 'Gira Vocacional', 'Feria Vocacional', 'Capacitación'].includes(event.type);
+
+                          return (
+                            <div
+                              key={event.id}
+                              onClick={() => openEditModal(event)}
+                              className={`p-3.5 rounded-xl border border-l-4 cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${visuals.border} ${
+                                isDarkMode
+                                  ? 'bg-[#151E32] border-r-slate-700/80 border-t-slate-700/80 border-b-slate-700/80 hover:bg-[#1B2740]'
+                                  : 'bg-[#FDFEFF] border-r-slate-300 border-t-slate-300 border-b-slate-300 hover:bg-[#F1F5FA] shadow-xs'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                {/* Fecha */}
+                                <div className={`w-16 sm:w-20 py-1.5 px-2 rounded-xl border text-center shrink-0 ${
+                                  isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-200/75 border-slate-300'
+                                }`}>
+                                  <div className={`text-[10px] font-black uppercase ${isDarkMode ? 'text-rose-400' : 'text-[#7B1523]'}`}>
+                                    {format(start, 'EEE', { locale: es })}
+                                  </div>
+                                  <div className={`text-lg font-black leading-tight ${t.textPrimary}`}>
+                                    {format(start, 'dd')}
+                                  </div>
+                                  {isMultiDay && (
+                                    <div className={`text-[9px] font-bold ${t.textSecondary}`}>
+                                      al {format(end, 'dd MMM', { locale: es })}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h5 className={`text-sm font-black uppercase ${t.textPrimary}`}>
+                                      {event.title}
+                                    </h5>
+                                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${visuals.bg} ${visuals.text}`}>
+                                      {event.type}
+                                    </span>
+                                    {isMultiDay && (
+                                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${t.pillBg}`}>
+                                        {totalDays} días
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold ${t.textSecondary}`}>
+                                    {event.proceso && <span>🎓 {event.proceso}</span>}
+                                    {event.hora && <span>🕒 {event.hora}</span>}
+                                    {event.lugar && <span className="truncate max-w-md">📍 {event.lugar}</span>}
+                                    {event.audiencia && <span>👤 {event.audiencia}</span>}
+                                  </div>
+
+                                  {event.description && (
+                                    <p className={`mt-1 text-xs line-clamp-1 ${t.textSecondary}`}>
+                                      {event.description}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                                <span className={`px-2.5 py-1 rounded-lg border text-[10px] font-black uppercase ${getStatusBadgeStyle(event.estado_evento)}`}>
+                                  {event.estado_evento || 'Programado'}
+                                </span>
+                                {(isField || (event.personal_asignado && event.personal_asignado.length > 0)) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      exportComisionPDF(event);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-lg border text-[10px] font-black uppercase flex items-center gap-1 transition-colors ${t.btnNeutral}`}
+                                    title="Descargar documento PDF de la comisión"
+                                  >
+                                    <span className="material-symbols-outlined text-[14px]">picture_as_pdf</span>
+                                    PDF
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modal */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -2246,7 +3340,7 @@ export const CalendarEvents: React.FC<CalendarEventsProps> = ({ user, notify }) 
       {/* Export Modal */}
       <AnimatePresence>
         {isExportModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
