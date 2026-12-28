@@ -135,11 +135,11 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
         start += step;
       }
 
-      // Traer reservas con inicio en este proceso + regularizaciones completadas (columnas específicas)
+      // Traer reservas con inicio en este proceso + regularizaciones completadas (columnas reales y livianas)
       const [resRes, regRes] = await Promise.all([
         supabase
           .from('reserva_vacantes_detalles')
-          .select('id, student_code, student_name, carrera, starting_semester, semestre_ingreso, admission_modality, is_withdrawn')
+          .select('id, student_code, student_name, carrera, starting_semester, admission_modality, is_withdrawn')
           .eq('starting_semester', selectedProcess),
         supabase
           .from('regularizacion_ingresantes')
@@ -150,6 +150,10 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
           .order('created_at', { ascending: false })
           .limit(3000),
       ]);
+
+      if (resRes.error) {
+        console.warn('[RegularizationAdminDashboard] Error cargando reservas:', resRes.error);
+      }
 
       const completedRegs = (regRes.data || []) as RegularizacionIngresante[];
       setAllRegularizaciones(completedRegs);
@@ -195,23 +199,54 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
 
       // Sumar ingresantes habilitados por Reserva de Vacante (no retirados) que inician en este proceso
       const activeReservas = ((resRes.data || []) as VacancyReservationDetail[]).filter((r) => !r.is_withdrawn);
+
+      // Enriquecer notas, mérito, filial y semestre original de las reservas desde `participantes`
+      const reservaDnis = Array.from(
+        new Set(
+          activeReservas
+            .map((r) => String(r.student_code || '').trim())
+            .filter((dni) => dni && !unifiedMap.has(dni))
+        )
+      );
+      const reservaParticipantMap = new Map<string, Participant>();
+      for (let i = 0; i < reservaDnis.length; i += 150) {
+        const chunk = reservaDnis.slice(i, i + 150);
+        const { data: pRows } = await supabase
+          .from('participantes')
+          .select('id, CODPOSTULANTE, NOMBRE, CARRERA, codigo_carrera, FILIAL, MODALIDAD, SEMESTRE, ANIO, NOTA, OMERITO, FECHAINGRESO')
+          .in('CODPOSTULANTE', chunk);
+        ((pRows || []) as Participant[]).forEach((p) => {
+          const dni = String(p.CODPOSTULANTE || '').trim();
+          if (!dni) return;
+          const prev = reservaParticipantMap.get(dni);
+          // Priorizar el registro cuya carrera coincida o el más reciente
+          if (!prev || parseSemRank(p.SEMESTRE || p.ANIO) >= parseSemRank(prev.SEMESTRE || prev.ANIO)) {
+            reservaParticipantMap.set(dni, p);
+          }
+        });
+      }
+
       activeReservas.forEach((r) => {
         const dni = String(r.student_code || '').trim();
         if (!dni || unifiedMap.has(dni)) return;
         const regRecord = regByDni.get(dni) || null;
+        const pOrig = reservaParticipantMap.get(dni);
+        const carreraFinal = (r.carrera || pOrig?.CARRERA || '').toUpperCase();
+        const modFinal = (r.admission_modality || pOrig?.MODALIDAD || 'RESERVA DE VACANTE').trim().toUpperCase();
         unifiedMap.set(dni, {
           dni,
-          nombres: (regRecord?.nombres_apellidos || r.student_name || '').toUpperCase(),
-          carrera: (r.carrera || '').toUpperCase(),
-          area: regRecord?.datos_actualizados?.area || resolveCareerArea(r.carrera, null),
-          filial: 'CUSCO',
-          modalidad: (r.admission_modality || 'RESERVA DE VACANTE').toUpperCase(),
+          nombres: (regRecord?.nombres_apellidos || r.student_name || pOrig?.NOMBRE || '').toUpperCase(),
+          carrera: carreraFinal,
+          codigo_carrera: pOrig?.codigo_carrera || null,
+          area: regRecord?.datos_actualizados?.area || resolveCareerArea(carreraFinal, pOrig?.codigo_carrera),
+          filial: pOrig?.FILIAL || 'CUSCO',
+          modalidad: modFinal,
           semestre: selectedProcess,
-          fechaIngreso: null,
-          omerito: '-',
-          nota: '-',
+          fechaIngreso: pOrig?.FECHAINGRESO || null,
+          omerito: pOrig?.OMERITO || '-',
+          nota: pOrig?.NOTA || '-',
           esReserva: true,
-          semestreIngresoOriginal: r.semestre_ingreso || null,
+          semestreIngresoOriginal: pOrig?.SEMESTRE || pOrig?.ANIO || null,
           regRecord,
         });
       });
@@ -235,13 +270,17 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
     const faltantes = Math.max(0, total - regularizados);
     const pct = total > 0 ? Math.round((regularizados / total) * 100) : 0;
 
-    // Por modalidad
-    const modMap = new Map<string, { modalidad: string; total: number; regularizados: number }>();
+    // Por modalidad (identificando si corresponde a Reserva de Vacante)
+    const modMap = new Map<
+      string,
+      { modalidad: string; total: number; regularizados: number; reservasCount: number }
+    >();
     processEntrants.forEach((e) => {
       const key = e.modalidad || 'SIN MODALIDAD';
-      const cur = modMap.get(key) || { modalidad: key, total: 0, regularizados: 0 };
+      const cur = modMap.get(key) || { modalidad: key, total: 0, regularizados: 0, reservasCount: 0 };
       cur.total += 1;
       if (e.regRecord) cur.regularizados += 1;
+      if (e.esReserva) cur.reservasCount += 1;
       modMap.set(key, cur);
     });
     const byModalidad = Array.from(modMap.values()).sort((a, b) => b.total - a.total);
@@ -607,9 +646,16 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs font-black text-slate-900 uppercase leading-snug">
-                            {m.modalidad}
-                          </p>
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-slate-900 uppercase leading-snug">
+                              {m.modalidad}
+                            </p>
+                            {m.reservasCount > 0 && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 text-[9px] font-black uppercase">
+                                Reserva de Vacante ({m.reservasCount})
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
                             disabled={exportingPdf}
