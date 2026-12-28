@@ -699,6 +699,7 @@ export interface RegularizacionParametros {
   exigir_padron_pagos: boolean;
   exigir_todos_requisitos: boolean;
   exigir_proceso_activo?: boolean;
+  habilitar_supervision_operadores?: boolean;
   proceso_activo: string;
   procesos_activos?: string[];
   cantidad_mesas: number;
@@ -762,6 +763,15 @@ export interface RegularizacionIngresoPrevio {
   omerito?: string;
 }
 
+export type RegularizacionSupervisionEstado = 'PENDIENTE' | 'CONFORME' | 'OBSERVADO' | 'SUBSANADO';
+
+export interface RegularizacionLlamadaLog {
+  fecha: string;
+  usuario: string;
+  nota: string;
+  medio?: 'llamada' | 'whatsapp' | 'presencial';
+}
+
 export interface RegularizacionIngresante {
   id: string;
   created_at: string;
@@ -785,6 +795,14 @@ export interface RegularizacionIngresante {
   operador_dni?: string | null;
   operador_nombre?: string | null;
   estado: 'En Proceso' | 'Completado' | 'Anulado';
+  // Supervisión Física de Documentos (Control de Calidad + Posta entre Turnos)
+  supervision_estado?: RegularizacionSupervisionEstado | null;
+  supervision_observacion?: string | null;
+  supervision_docs_observados?: string[] | null;
+  supervision_por?: string | null;
+  supervision_at?: string | null;
+  ubicacion_fisica?: string | null;
+  seguimiento_llamadas?: RegularizacionLlamadaLog[] | null;
 }
 
 export interface RegularizacionFirmaCola {

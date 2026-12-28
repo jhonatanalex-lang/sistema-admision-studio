@@ -216,7 +216,17 @@ ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS tipo_documento text;
 ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS ubigeo_domicilio text;
 ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS codigo_matricula text;
 
--- 10. Recargar caché de esquema de PostgREST inmediatamente
+-- 10. Columnas de Supervisión Física de Documentos y Posta de Turnos en regularizacion_ingresantes
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS supervision_estado text DEFAULT 'PENDIENTE';
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS supervision_observacion text;
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS supervision_docs_observados jsonb DEFAULT '[]'::jsonb;
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS supervision_por text;
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS supervision_at timestamptz;
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS ubicacion_fisica text;
+ALTER TABLE public.regularizacion_ingresantes ADD COLUMN IF NOT EXISTS seguimiento_llamadas jsonb DEFAULT '[]'::jsonb;
+CREATE INDEX IF NOT EXISTS idx_reg_ing_sup_estado ON public.regularizacion_ingresantes(supervision_estado, created_at DESC);
+
+-- 11. Recargar caché de esquema de PostgREST inmediatamente
 NOTIFY pgrst, 'reload schema';
 
 -- 11. Verificación visual: debe mostrar las 5 tablas creadas

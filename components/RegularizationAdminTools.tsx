@@ -1005,6 +1005,28 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
               <input
                 type="checkbox"
                 className="mt-0.5"
+                checked={draftConfig.parametros.habilitar_supervision_operadores !== false}
+                onChange={(e) =>
+                  setDraftConfig((prev) => ({
+                    ...prev,
+                    parametros: { ...prev.parametros, habilitar_supervision_operadores: e.target.checked },
+                  }))
+                }
+              />
+              <div>
+                <p className="text-xs font-black text-slate-800 uppercase">
+                  Habilitar pestaña Supervisión Física para operadores (Turno de escaneo)
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Activado por defecto para que el último turno rotativo pueda pistolear y verificar los fólderes físicos de todas las mesas y gestionar la cola de observados.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
                 checked={
                   Boolean(draftConfig.parametros.exigir_proceso_activo) ||
                   (draftConfig.parametros.procesos_activos || []).length > 0

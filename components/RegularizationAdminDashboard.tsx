@@ -136,20 +136,30 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       }
 
       // Traer reservas con inicio en este proceso + regularizaciones completadas (columnas reales y livianas)
-      const [resRes, regRes] = await Promise.all([
+      const baseRegCols =
+        'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, datos_actualizados';
+      const [resRes, regResPrimary] = await Promise.all([
         supabase
           .from('reserva_vacantes_detalles')
           .select('id, student_code, student_name, carrera, starting_semester, admission_modality, is_withdrawn')
           .eq('starting_semester', selectedProcess),
         supabase
           .from('regularizacion_ingresantes')
-          .select(
-            'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, datos_actualizados'
-          )
+          .select(`${baseRegCols}, supervision_estado`)
           .eq('estado', 'Completado')
           .order('created_at', { ascending: false })
           .limit(3000),
       ]);
+
+      let regRes: { data: any[] | null; error: any } = regResPrimary;
+      if (regRes.error && (regRes.error.code === '42703' || regRes.error.code === 'PGRST204')) {
+        regRes = await supabase
+          .from('regularizacion_ingresantes')
+          .select(baseRegCols)
+          .eq('estado', 'Completado')
+          .order('created_at', { ascending: false })
+          .limit(3000);
+      }
 
       if (resRes.error) {
         console.warn('[RegularizationAdminDashboard] Error cargando reservas:', resRes.error);
@@ -285,10 +295,18 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
     });
     const byModalidad = Array.from(modMap.values()).sort((a, b) => b.total - a.total);
 
-    // Por escuela (respetando filtro de modalidad/área)
+    // Por escuela (respetando filtro de modalidad/área + conteo de supervisión física)
     const escMap = new Map<
       string,
-      { carrera: string; area: string; modalidad?: string; total: number; regularizados: number }
+      {
+        carrera: string;
+        area: string;
+        modalidad?: string;
+        total: number;
+        regularizados: number;
+        conformes: number;
+        observados: number;
+      }
     >();
     processEntrants
       .filter((e) => {
@@ -303,9 +321,16 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
           area: e.area || '—',
           total: 0,
           regularizados: 0,
+          conformes: 0,
+          observados: 0,
         };
         cur.total += 1;
-        if (e.regRecord) cur.regularizados += 1;
+        if (e.regRecord) {
+          cur.regularizados += 1;
+          const sup = e.regRecord.supervision_estado || 'PENDIENTE';
+          if (sup === 'CONFORME' || sup === 'SUBSANADO') cur.conformes += 1;
+          else if (sup === 'OBSERVADO') cur.observados += 1;
+        }
         escMap.set(key, cur);
       });
     const byEscuela = Array.from(escMap.values())
@@ -320,14 +345,29 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
         area: string;
         total: number;
         regularizados: number;
-        escuelas: Array<{ carrera: string; area: string; total: number; regularizados: number }>;
+        observados: number;
+        escuelas: Array<{
+          carrera: string;
+          area: string;
+          total: number;
+          regularizados: number;
+          conformes: number;
+          observados: number;
+        }>;
       }
     >();
     byEscuela.forEach((esc) => {
       const aKey = areaOrder.includes(esc.area) ? esc.area : 'OTRAS';
-      const grp = areaGroupMap.get(aKey) || { area: aKey, total: 0, regularizados: 0, escuelas: [] };
+      const grp = areaGroupMap.get(aKey) || {
+        area: aKey,
+        total: 0,
+        regularizados: 0,
+        observados: 0,
+        escuelas: [],
+      };
       grp.total += esc.total;
       grp.regularizados += esc.regularizados;
+      grp.observados += esc.observados;
       grp.escuelas.push(esc);
       areaGroupMap.set(aKey, grp);
     });
@@ -795,7 +835,25 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                               return (
                                 <tr key={esc.carrera} className="hover:bg-slate-50">
                                   <td className="py-2 px-3">
-                                    <p className="font-black text-slate-900 uppercase">{esc.carrera}</p>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="font-black text-slate-900 uppercase">{esc.carrera}</p>
+                                      {esc.observados > 0 && (
+                                        <span
+                                          className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[9px] font-black uppercase"
+                                          title="Expedientes físicos observados pendientes de subsanación"
+                                        >
+                                          ⚠ {esc.observados} Obs.
+                                        </span>
+                                      )}
+                                      {esc.conformes > 0 && (
+                                        <span
+                                          className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black uppercase"
+                                          title="Expedientes físicos verificados conformes"
+                                        >
+                                          ✓ {esc.conformes} Fís.
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="mt-1 h-1.5 w-32 rounded-full bg-slate-200 overflow-hidden">
                                       <div className="h-full bg-emerald-600" style={{ width: `${pct}%` }} />
                                     </div>

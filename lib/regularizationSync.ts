@@ -72,6 +72,7 @@ export const DEFAULT_REGULARIZACION_CONFIG: RegularizacionConfig = {
     exigir_padron_pagos: false,
     exigir_todos_requisitos: true,
     exigir_proceso_activo: false,
+    habilitar_supervision_operadores: true,
     proceso_activo: '',
     procesos_activos: [],
     cantidad_mesas: 12,

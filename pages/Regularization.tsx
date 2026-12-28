@@ -38,6 +38,7 @@ import {
 } from '../lib/regularizationTicket';
 import { RegularizationAdminTools } from '../components/RegularizationAdminTools';
 import { RegularizationAdminDashboard } from '../components/RegularizationAdminDashboard';
+import { RegularizationSupervision } from '../components/RegularizationSupervision';
 // @ts-ignore - Vite raw import del script SQL completo
 import FULL_SQL_MIGRATION from '../supabase_regularizacion_migration.sql?raw';
 
@@ -63,7 +64,9 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const pcInstanceId = useMemo(() => getOrCreatePcInstanceId(), []);
 
   // Sub-tabs
-  const [activeTab, setActiveTab] = useState<'atencion' | 'mis_atenciones' | 'avance_admin' | 'admin'>('atencion');
+  const [activeTab, setActiveTab] = useState<
+    'atencion' | 'mis_atenciones' | 'supervision' | 'avance_admin' | 'admin'
+  >('atencion');
   const [previewMedia, setPreviewMedia] = useState<{ title: string; url: string } | null>(null);
 
   // --- Paso 0: Estación / Máquina con bloqueo anti-colisión ---
@@ -90,6 +93,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
 
   // --- Configuración & Dispositivos ---
   const [config, setConfig] = useState<RegularizacionConfig>(DEFAULT_REGULARIZACION_CONFIG);
+  const canUseSupervision = isAdmin || config.parametros?.habilitar_supervision_operadores !== false;
   const [extendedScreenOpen, setExtendedScreenOpen] = useState(false);
   const [biometricStatus, setBiometricStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [readerConnected, setReaderConnected] = useState(false);
@@ -2007,6 +2011,21 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           Mis Regularizaciones ({historyList.length})
         </button>
 
+        {canUseSupervision && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('supervision')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+              activeTab === 'supervision'
+                ? 'bg-slate-900 text-amber-300 shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[17px]">qr_code_scanner</span>
+            Supervisión Física
+          </button>
+        )}
+
         {isAdmin && (
           <button
             type="button"
@@ -3506,6 +3525,18 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 2B: SUPERVISIÓN FÍSICA (PISTOLA CÓDIGO DE BARRAS / POSTA TURNOS) */}
+      {/* ==================================================================== */}
+      {activeTab === 'supervision' && canUseSupervision && (
+        <RegularizationSupervision
+          user={user}
+          config={config}
+          resolveCareerArea={resolveCareerArea}
+          notify={notify}
+        />
       )}
 
       {/* ==================================================================== */}
