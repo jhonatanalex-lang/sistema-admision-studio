@@ -130,9 +130,12 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
   const [obsText, setObsText] = useState<string>('');
   const [savingAction, setSavingAction] = useState<boolean>(false);
 
-  // Subvistas operativas
+  // Subvistas operativas + paginación DOM (evita tirones con 1,000+ filas)
   const [subTab, setSubTab] = useState<'arqueo' | 'observados' | 'conformes'>('arqueo');
   const [listSearch, setListSearch] = useState<string>('');
+  const [pendingVisibleCount, setPendingVisibleCount] = useState<number>(100);
+  const [verifiedVisibleCount, setVerifiedVisibleCount] = useState<number>(100);
+  const scanBusyRef = useRef<boolean>(false);
 
   // Registro rápido de llamada en Cola de Observados (posta entre turnos)
   const [callNoteById, setCallNoteById] = useState<Record<string, string>>({});
@@ -152,7 +155,7 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
     } catch {}
   }, [ubicacionFisica]);
 
-  // Cargar procesos disponibles (más reciente a más antiguo)
+  // Cargar procesos disponibles (fuentes rápidas + más recientes primero — evita escanear 92k filas al azar)
   useEffect(() => {
     const loadProcesses = async () => {
       const semSet = new Set<string>();
@@ -160,13 +163,15 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
       if (config.parametros?.proceso_activo) semSet.add(config.parametros.proceso_activo.trim().toUpperCase());
 
       try {
-        const [pRes, rRes, regRes] = await Promise.all([
-          supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).limit(1500),
+        const [cvRes, rRes, pRecentRes, regRes] = await Promise.all([
+          supabase.from('cv_modalidades').select('semestre').not('semestre', 'is', null).limit(500),
           supabase.from('reserva_vacantes_detalles').select('starting_semester').not('starting_semester', 'is', null).limit(500),
-          supabase.from('regularizacion_ingresantes').select('semestre').not('semestre', 'is', null).limit(500),
+          supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).order('created_at', { ascending: false }).limit(500),
+          supabase.from('regularizacion_ingresantes').select('semestre').not('semestre', 'is', null).order('created_at', { ascending: false }).limit(300),
         ]);
-        (pRes.data || []).forEach((r: any) => r.SEMESTRE && semSet.add(String(r.SEMESTRE).trim().toUpperCase()));
+        (cvRes.data || []).forEach((r: any) => r.semestre && semSet.add(String(r.semestre).trim().toUpperCase()));
         (rRes.data || []).forEach((r: any) => r.starting_semester && semSet.add(String(r.starting_semester).trim().toUpperCase()));
+        (pRecentRes.data || []).forEach((r: any) => r.SEMESTRE && semSet.add(String(r.SEMESTRE).trim().toUpperCase()));
         (regRes.data || []).forEach((r: any) => r.semestre && semSet.add(String(r.semestre).trim().toUpperCase()));
       } catch {}
 
@@ -177,43 +182,46 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
     loadProcesses();
   }, [config.parametros?.procesos_activos, config.parametros?.proceso_activo]);
 
-  // Cargar regularizaciones (Completado + En Proceso) con columnas livianas
+  const FULL_SUPERVISION_COLS =
+    'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, estado, firma_url, huella_url, station_id, operador_dni, operador_nombre, numero_ingreso, anula_ingresos_previos, documentos_entregados, datos_actualizados, supervision_estado, supervision_observacion, supervision_docs_observados, supervision_por, supervision_at, ubicacion_fisica, seguimiento_llamadas';
+  const BASE_SUPERVISION_COLS =
+    'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, estado, firma_url, huella_url, station_id, operador_dni, operador_nombre, numero_ingreso, anula_ingresos_previos, documentos_entregados, datos_actualizados';
+
+  // Cargar TODAS las regularizaciones del proceso paginadas en bloques de 1,000 (supera PostgREST max_rows=1000)
   const fetchRecords = useCallback(async () => {
     if (!selectedProcess) return;
     setLoading(true);
     try {
-      const selectCols =
-        'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, estado, firma_url, huella_url, station_id, operador_dni, operador_nombre, numero_ingreso, anula_ingresos_previos, documentos_entregados, datos_actualizados, supervision_estado, supervision_observacion, supervision_docs_observados, supervision_por, supervision_at, ubicacion_fisica, seguimiento_llamadas';
+      const allRows: RegularizacionIngresante[] = [];
+      let start = 0;
+      const step = 1000;
+      let useFullCols = true;
 
-      const { data, error } = await supabase
-        .from('regularizacion_ingresantes')
-        .select(selectCols)
-        .in('estado', ['Completado', 'En Proceso'])
-        .order('created_at', { ascending: false })
-        .limit(3000);
+      while (true) {
+        const cols = useFullCols ? FULL_SUPERVISION_COLS : BASE_SUPERVISION_COLS;
+        const { data, error } = await supabase
+          .from('regularizacion_ingresantes')
+          .select(cols)
+          .in('estado', ['Completado', 'En Proceso'])
+          .order('created_at', { ascending: false })
+          .range(start, start + step - 1);
 
-      if (error) {
-        if (error.code === '42703' || error.code === 'PGRST204') {
-          setMissingColumnsWarn(true);
-          // Fallback sin columnas nuevas para no romper la vista
-          const { data: fb } = await supabase
-            .from('regularizacion_ingresantes')
-            .select(
-              'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, estado, firma_url, huella_url, station_id, operador_dni, operador_nombre, numero_ingreso, anula_ingresos_previos, documentos_entregados, datos_actualizados'
-            )
-            .in('estado', ['Completado', 'En Proceso'])
-            .order('created_at', { ascending: false })
-            .limit(3000);
-          setRecords(((fb || []) as RegularizacionIngresante[]).filter((r) => matchesSelectedProcess(r, selectedProcess)));
-          return;
+        if (error) {
+          if (useFullCols && (error.code === '42703' || error.code === 'PGRST204')) {
+            useFullCols = false;
+            setMissingColumnsWarn(true);
+            continue;
+          }
+          throw error;
         }
-        throw error;
+        const batch = (data || []) as unknown as RegularizacionIngresante[];
+        allRows.push(...batch);
+        if (batch.length < step) break;
+        start += step;
       }
 
-      setMissingColumnsWarn(false);
-      const filtered = ((data || []) as RegularizacionIngresante[]).filter((r) =>
-        matchesSelectedProcess(r, selectedProcess)
-      );
+      if (useFullCols) setMissingColumnsWarn(false);
+      const filtered = allRows.filter((r) => matchesSelectedProcess(r, selectedProcess));
       setRecords(filtered);
     } catch (err: any) {
       notify(`Error cargando expedientes para supervisión: ${err?.message}`, 'error');
@@ -221,6 +229,22 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
       setLoading(false);
     }
   }, [selectedProcess, notify]);
+
+  // Índice O(1) por DNI priorizando siempre 'Completado' sobre borradores 'En Proceso'
+  const recordsByDni = useMemo(() => {
+    const map = new Map<string, RegularizacionIngresante>();
+    for (const r of records) {
+      const key = String(r.dni || '').trim().toUpperCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, r);
+      } else if (existing.estado !== 'Completado' && r.estado === 'Completado') {
+        map.set(key, r);
+      }
+    }
+    return map;
+  }, [records]);
 
   useEffect(() => {
     fetchRecords();
@@ -383,11 +407,12 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
     [fetchContactForDni]
   );
 
-  // Manejador principal del lector de código de barras (Enter automático)
+  // Manejador principal del lector de código de barras (Enter automático + búsqueda O(1) + fallback en vivo a BD)
   const handleBarcodeSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const raw = scanInput.trim();
     if (!raw) return;
+    if (scanBusyRef.current) return;
 
     const cleanDni = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
     setScanInput('');
@@ -397,111 +422,118 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
       return;
     }
 
-    // Buscar estrictamente dentro de los registros del proceso seleccionado
-    const exactMatch = records.find((r) => String(r.dni || '').trim().toUpperCase() === cleanDni);
+    scanBusyRef.current = true;
+    try {
+      // 1. Búsqueda instantánea O(1) en memoria (priorizando Completado sobre En Proceso)
+      let exactMatch = recordsByDni.get(cleanDni);
 
-    if (!exactMatch) {
-      // Verificar en BD si existe en OTRO proceso (ej. 2027-I vs 2027-II) para dar alerta precisa y evitar falsos positivos
-      playBeep('error');
-      setActiveRecord(null);
-      setActiveContact(null);
-      try {
-        const { data: otherRows } = await supabase
+      // 2. Fallback en vivo a Supabase: si un estudiante acaba de terminar en otra mesa hace 5 segundos
+      //    y aún no se recargó la lista, lo traemos al instante sin obligar a presionar "Actualizar".
+      if (!exactMatch) {
+        const { data: liveRows } = await supabase
           .from('regularizacion_ingresantes')
-          .select('id, dni, nombres_apellidos, semestre, estado, datos_actualizados')
+          .select(missingColumnsWarn ? BASE_SUPERVISION_COLS : FULL_SUPERVISION_COLS)
           .eq('dni', cleanDni)
+          .in('estado', ['Completado', 'En Proceso'])
           .order('created_at', { ascending: false })
-          .limit(3);
+          .limit(5);
 
-        if (otherRows && otherRows.length > 0) {
-          const otherSems = otherRows
-            .map((o: any) => o.datos_actualizados?.proceso_display || o.semestre || 'Otro proceso')
-            .join(', ');
-          setScanBanner({
-            tone: 'error',
-            title: `DNI ${cleanDni} NO PERTENECE A ${selectedProcess}`,
-            detail: `Este DNI no tiene regularización en ${selectedProcess}. Solo registra trámite anterior en: ${otherSems}.`,
-          });
+        const rows = (liveRows || []) as unknown as RegularizacionIngresante[];
+        const matchingLive =
+          rows.find((r) => matchesSelectedProcess(r, selectedProcess) && r.estado === 'Completado') ||
+          rows.find((r) => matchesSelectedProcess(r, selectedProcess));
+
+        if (matchingLive) {
+          exactMatch = matchingLive;
+          setRecords((prev) => (prev.some((x) => x.id === matchingLive.id) ? prev : [matchingLive, ...prev]));
         } else {
-          setScanBanner({
-            tone: 'error',
-            title: `NO REGULARIZADO EN SISTEMA — DNI ${cleanDni}`,
-            detail: `El DNI ${cleanDni} no figura en regularizacion_ingresantes para el proceso ${selectedProcess}. Verifique con el operador o en Atención en Ventanilla.`,
-          });
+          playBeep('error');
+          setActiveRecord(null);
+          setActiveContact(null);
+          if (rows.length > 0) {
+            const otherSems = rows
+              .map((o) => o.datos_actualizados?.proceso_display || o.semestre || 'Otro proceso')
+              .join(', ');
+            setScanBanner({
+              tone: 'error',
+              title: `DNI ${cleanDni} NO PERTENECE A ${selectedProcess}`,
+              detail: `Este DNI no tiene regularización en ${selectedProcess}. Solo registra trámite anterior en: ${otherSems}.`,
+            });
+          } else {
+            setScanBanner({
+              tone: 'error',
+              title: `NO REGULARIZADO EN SISTEMA — DNI ${cleanDni}`,
+              detail: `El DNI ${cleanDni} no figura en regularizacion_ingresantes para el proceso ${selectedProcess}. Verifique con el operador o en Atención en Ventanilla.`,
+            });
+          }
+          refocusScanner();
+          return;
         }
-      } catch {
-        setScanBanner({
-          tone: 'error',
-          title: `NO ENCONTRADO EN ${selectedProcess} — DNI ${cleanDni}`,
-          detail: `No existe regularización registrada para este DNI en el proceso ${selectedProcess}.`,
-        });
       }
-      refocusScanner();
-      return;
-    }
 
-    const supEstado = exactMatch.supervision_estado || 'PENDIENTE';
+      const supEstado = exactMatch.supervision_estado || 'PENDIENTE';
 
-    // Caso 1: Regularización incompleta ('En Proceso') -> alerta naranja inmediata
-    if (exactMatch.estado === 'En Proceso') {
-      playBeep('error');
+      // Caso 1: Regularización incompleta ('En Proceso') -> alerta naranja inmediata
+      if (exactMatch.estado === 'En Proceso') {
+        playBeep('error');
+        await openRecordForInspection(exactMatch);
+        setScanBanner({
+          tone: 'warning',
+          title: `REGULARIZACIÓN INCOMPLETA EN SISTEMA ("En Proceso") — ${exactMatch.dni}`,
+          detail: `Atendido en ${exactMatch.station_id || 'Mesa'} por ${exactMatch.operador_nombre || 'Operador'}. Revise si ya tiene Firma y Huella para finalizarlo o márquelo como OBSERVADO.`,
+        });
+        return;
+      }
+
+      // Caso 2: Ya estaba OBSERVADO -> abrir ficha con alerta roja para subsanación
+      if (supEstado === 'OBSERVADO') {
+        playBeep('warn');
+        await openRecordForInspection(exactMatch);
+        setScanBanner({
+          tone: 'warning',
+          title: `EXPEDIENTE OBSERVADO PREVIAMENTE — ${exactMatch.dni}`,
+          detail: `Motivo: ${exactMatch.supervision_observacion || 'Sin detalle'}. Si el estudiante ya trajo lo faltante, presione "SUBSANADO → CONFORME (F2)".`,
+        });
+        return;
+      }
+
+      // Caso 3: Ya estaba CONFORME o SUBSANADO -> aviso de duplicado
+      if (supEstado === 'CONFORME' || supEstado === 'SUBSANADO') {
+        playBeep('warn');
+        await openRecordForInspection(exactMatch);
+        const when = exactMatch.supervision_at
+          ? new Date(exactMatch.supervision_at).toLocaleString('es-PE', {
+              day: '2-digit',
+              month: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : '';
+        setScanBanner({
+          tone: 'info',
+          title: `YA VERIFICADO COMO ${supEstado} — ${exactMatch.dni}`,
+          detail: `Revisado por ${exactMatch.supervision_por || 'Supervisor'} ${when ? `el ${when}` : ''}${exactMatch.ubicacion_fisica ? ` • Archivador: ${exactMatch.ubicacion_fisica}` : ''}.`,
+        });
+        refocusScanner();
+        return;
+      }
+
+      // Caso 4: Regularización 'Completado' y aún 'PENDIENTE' de supervisión física
+      if (rapidMode) {
+        await applySupervisionUpdate(exactMatch, 'CONFORME');
+        return;
+      }
+
+      playBeep('ok');
       await openRecordForInspection(exactMatch);
-      setScanBanner({
-        tone: 'warning',
-        title: `REGULARIZACIÓN INCOMPLETA EN SISTEMA ("En Proceso") — ${exactMatch.dni}`,
-        detail: `Atendido en ${exactMatch.station_id || 'Mesa'} por ${exactMatch.operador_nombre || 'Operador'}. Revise si ya tiene Firma y Huella para finalizarlo o márquelo como OBSERVADO.`,
-      });
-      return;
-    }
-
-    // Caso 2: Ya estaba OBSERVADO -> abrir ficha con alerta roja para subsanación
-    if (supEstado === 'OBSERVADO') {
-      playBeep('warn');
-      await openRecordForInspection(exactMatch);
-      setScanBanner({
-        tone: 'warning',
-        title: `EXPEDIENTE OBSERVADO PREVIAMENTE — ${exactMatch.dni}`,
-        detail: `Motivo: ${exactMatch.supervision_observacion || 'Sin detalle'}. Si el estudiante ya trajo lo faltante, presione "SUBSANADO → CONFORME (F2)".`,
-      });
-      return;
-    }
-
-    // Caso 3: Ya estaba CONFORME o SUBSANADO -> aviso de duplicado (sin sobreescribir silenciosamente)
-    if (supEstado === 'CONFORME' || supEstado === 'SUBSANADO') {
-      playBeep('warn');
-      await openRecordForInspection(exactMatch);
-      const when = exactMatch.supervision_at
-        ? new Date(exactMatch.supervision_at).toLocaleString('es-PE', {
-            day: '2-digit',
-            month: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        : '';
       setScanBanner({
         tone: 'info',
-        title: `YA VERIFICADO COMO ${supEstado} — ${exactMatch.dni}`,
-        detail: `Revisado por ${exactMatch.supervision_por || 'Supervisor'} ${when ? `el ${when}` : ''}${exactMatch.ubicacion_fisica ? ` • Archivador: ${exactMatch.ubicacion_fisica}` : ''}.`,
+        title: `COINCIDENCIA EXACTA (${selectedProcess}) — ${exactMatch.dni}`,
+        detail: `Verifique físicamente los documentos del fólder y presione CONFORME (F2) u OBSERVADO.`,
       });
-      refocusScanner();
-      return;
+    } finally {
+      scanBusyRef.current = false;
     }
-
-    // Caso 4: Regularización 'Completado' y aún 'PENDIENTE' de supervisión física
-    if (rapidMode) {
-      // Modo Ráfaga: marca CONFORME automáticamente en 1 pistoleo
-      await applySupervisionUpdate(exactMatch, 'CONFORME');
-      return;
-    }
-
-    // Modo Revisión: abrir ficha lista para presionar CONFORME (F2) u OBSERVADO
-    playBeep('ok');
-    await openRecordForInspection(exactMatch);
-    setScanBanner({
-      tone: 'info',
-      title: `COINCIDENCIA EXACTA (${selectedProcess}) — ${exactMatch.dni}`,
-      detail: `Verifique físicamente los documentos del fólder y presione CONFORME (F2) u OBSERVADO.`,
-    });
   };
 
   // Atajo de teclado F2 para aprobar CONFORME / SUBSANADO rápidamente
@@ -1301,7 +1333,7 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
                         </td>
                       </tr>
                     ) : (
-                      pendingList.map((rec) => (
+                      pendingList.slice(0, pendingVisibleCount).map((rec) => (
                         <tr key={rec.id} className="hover:bg-slate-50">
                           <td className="py-2.5 px-3 font-mono font-black text-slate-800">{rec.dni}</td>
                           <td className="py-2.5 px-3">
@@ -1334,6 +1366,20 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
                   </tbody>
                 </table>
               </div>
+              {pendingList.length > pendingVisibleCount && (
+                <div className="p-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-500">
+                    Mostrando {pendingVisibleCount} de {pendingList.length} pendientes
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingVisibleCount((c) => c + 100)}
+                    className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-[#7B1523] text-white font-black uppercase text-[10px]"
+                  >
+                    Ver 100 más
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1505,7 +1551,7 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
                     </td>
                   </tr>
                 ) : (
-                  verifiedList.map((rec, idx) => (
+                  verifiedList.slice(0, verifiedVisibleCount).map((rec, idx) => (
                     <tr key={rec.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-3 text-center font-black text-slate-400">{idx + 1}</td>
                       <td className="py-2.5 px-3 font-mono font-black text-slate-800">{rec.dni}</td>
@@ -1555,6 +1601,20 @@ export const RegularizationSupervision: React.FC<RegularizationSupervisionProps>
               </tbody>
             </table>
           </div>
+          {verifiedList.length > verifiedVisibleCount && (
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-500">
+                Mostrando {verifiedVisibleCount} de {verifiedList.length} verificados
+              </span>
+              <button
+                type="button"
+                onClick={() => setVerifiedVisibleCount((c) => c + 100)}
+                className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-[#7B1523] text-white font-black uppercase text-[11px]"
+              >
+                Ver 100 más
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

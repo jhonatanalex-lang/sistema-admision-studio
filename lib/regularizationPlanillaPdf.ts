@@ -77,6 +77,30 @@ async function loadImageAsDataUrl(url?: string | null): Promise<string | null> {
 }
 
 /**
+ * Descarga imágenes en lotes controlados (máx. 12 en paralelo) para evitar saturar
+ * conexiones en Electron/Chrome (`ERR_INSUFFICIENT_RESOURCES`) al generar planillas masivas (1,000+ filas).
+ */
+async function loadImagesInBatches(
+  urls: string[],
+  concurrency = 12,
+  onProgress?: (loaded: number, total: number) => void
+): Promise<Map<string, string | null>> {
+  const cache = new Map<string, string | null>();
+  const total = urls.length;
+  if (total === 0) return cache;
+
+  let loaded = 0;
+  for (let i = 0; i < total; i += concurrency) {
+    const chunk = urls.slice(i, i + concurrency);
+    const results = await Promise.all(chunk.map((u) => loadImageAsDataUrl(u)));
+    chunk.forEach((u, idx) => cache.set(u, results[idx]));
+    loaded = Math.min(total, i + chunk.length);
+    if (onProgress) onProgress(loaded, total);
+  }
+  return cache;
+}
+
+/**
  * PLANILLA OFICIAL FINAL DE REGULARIZACIÓN (ART. 74 DEL REGLAMENTO DE ADMISIÓN)
  * - Formato A4 Vertical oficial (1 sección/página nueva por cada Modalidad + Escuela Profesional).
  * - Incluye TODOS los ingresantes de esa modalidad/escuela ordenados por Orden de Mérito.
@@ -86,7 +110,11 @@ async function loadImageAsDataUrl(url?: string | null): Promise<string | null> {
  */
 export async function exportOfficialRegularizacionPlanillaPdf(
   sections: OfficialPlanillaSection[],
-  meta: { operadorNombre?: string; filenameSuffix?: string } = {}
+  meta: {
+    operadorNombre?: string;
+    filenameSuffix?: string;
+    onProgress?: (loaded: number, total: number) => void;
+  } = {}
 ): Promise<void> {
   if (!sections || sections.length === 0) return;
 
@@ -94,7 +122,7 @@ export async function exportOfficialRegularizacionPlanillaPdf(
   const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
   const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
 
-  // Precargar escudo y todas las imágenes únicas de firmas y huellas
+  // Precargar escudo y todas las imágenes únicas de firmas y huellas en lotes controlados de 12
   const uniqueUrls = new Set<string>();
   sections.forEach((sec) => {
     sec.rows.forEach((r) => {
@@ -104,13 +132,10 @@ export async function exportOfficialRegularizacionPlanillaPdf(
   });
 
   const urlList = Array.from(uniqueUrls);
-  const [escudoData, ...loadedImages] = await Promise.all([
+  const [escudoData, imgCache] = await Promise.all([
     getUnsaacCrestDataUrl(false),
-    ...urlList.map((u) => loadImageAsDataUrl(u)),
+    loadImagesInBatches(urlList, 12, meta.onProgress),
   ]);
-
-  const imgCache = new Map<string, string | null>();
-  urlList.forEach((u, idx) => imgCache.set(u, loadedImages[idx]));
 
   const fechaEmisionStr = new Date().toLocaleString('es-PE', {
     day: '2-digit',
@@ -430,17 +455,24 @@ export async function exportRegularizacionPlanillaPdf(
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
-  const [escudoData, ...imagePairs] = await Promise.all([
+  const uniqueUrls = new Set<string>();
+  records.forEach((r) => {
+    if (r.firma_url) uniqueUrls.add(r.firma_url);
+    if (r.huella_url) uniqueUrls.add(r.huella_url);
+  });
+
+  const [escudoData, urlCache] = await Promise.all([
     getUnsaacCrestDataUrl(false),
-    ...records.map(async (r) => ({
-      id: r.id,
-      firma: await loadImageAsDataUrl(r.firma_url),
-      huella: await loadImageAsDataUrl(r.huella_url),
-    })),
+    loadImagesInBatches(Array.from(uniqueUrls), 12),
   ]);
 
   const imgMap = new Map<string, { firma: string | null; huella: string | null }>();
-  imagePairs.forEach((p) => imgMap.set(p.id, { firma: p.firma, huella: p.huella }));
+  records.forEach((r) =>
+    imgMap.set(r.id, {
+      firma: r.firma_url ? urlCache.get(r.firma_url) || null : null,
+      huella: r.huella_url ? urlCache.get(r.huella_url) || null : null,
+    })
+  );
 
   doc.setFillColor(123, 21, 35);
   doc.rect(0, 0, pageWidth, 5, 'F');

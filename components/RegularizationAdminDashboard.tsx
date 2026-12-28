@@ -76,33 +76,43 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
   const [filterArea, setFilterArea] = useState<string>('Todas');
   const [schoolSearch, setSchoolSearch] = useState<string>('');
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfProgressText, setPdfProgressText] = useState('');
 
   // Filtros de tabla operativa detallada
   const [detailSearch, setDetailSearch] = useState('');
   const [detailOperator, setDetailOperator] = useState('Todos');
   const [detailDate, setDetailDate] = useState('');
+  const [detailVisibleCount, setDetailVisibleCount] = useState(120);
   const [previewMedia, setPreviewMedia] = useState<{ title: string; url: string } | null>(null);
 
-  // 1. Cargar lista de procesos/semestres existentes (más reciente a más antiguo)
+  // 1. Cargar lista de procesos/semestres existentes (fuentes rápidas + más recientes primero)
   useEffect(() => {
     const loadProcesses = async () => {
       try {
         const semSet = new Set<string>();
-        const [pRes, rRes] = await Promise.all([
-          supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).limit(3000),
-          supabase.from('reserva_vacantes_detalles').select('starting_semester').not('starting_semester', 'is', null).limit(1000),
+        const [cvRes, rRes, pRecentRes] = await Promise.all([
+          supabase.from('cv_modalidades').select('semestre').not('semestre', 'is', null).limit(500),
+          supabase.from('reserva_vacantes_detalles').select('starting_semester').not('starting_semester', 'is', null).limit(500),
+          supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).order('created_at', { ascending: false }).limit(500),
         ]);
-        (pRes.data || []).forEach((x: any) => {
-          const s = String(x?.SEMESTRE || '').trim().toUpperCase();
+        (cvRes.data || []).forEach((x: any) => {
+          const s = String(x?.semestre || '').trim().toUpperCase();
           if (s && s !== '-') semSet.add(s);
         });
         (rRes.data || []).forEach((x: any) => {
           const s = String(x?.starting_semester || '').trim().toUpperCase();
           if (s && s !== '-') semSet.add(s);
         });
+        (pRecentRes.data || []).forEach((x: any) => {
+          const s = String(x?.SEMESTRE || '').trim().toUpperCase();
+          if (s && s !== '-') semSet.add(s);
+        });
         (config.parametros?.procesos_activos || []).forEach((s) => {
           if (s && s.trim()) semSet.add(s.trim().toUpperCase());
         });
+        if (config.parametros?.proceso_activo) {
+          semSet.add(config.parametros.proceso_activo.trim().toUpperCase());
+        }
         const sorted = Array.from(semSet).sort((a, b) => parseSemRank(b) - parseSemRank(a) || b.localeCompare(a));
         setAvailableProcesses(sorted);
         if (!selectedProcess && sorted.length > 0) {
@@ -111,9 +121,9 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       } catch {}
     };
     loadProcesses();
-  }, [config.parametros?.procesos_activos]);
+  }, [config.parametros?.procesos_activos, config.parametros?.proceso_activo]);
 
-  // 2. Cargar TODOS los ingresantes del proceso seleccionado (paginado > 1000) + Reservas + Regularizaciones
+  // 2. Cargar TODOS los ingresantes del proceso seleccionado (paginado > 1000) + Reservas + Regularizaciones (paginado > 1000)
   const fetchProcessAdvance = useCallback(async () => {
     if (!selectedProcess) return;
     setLoading(true);
@@ -135,37 +145,53 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
         start += step;
       }
 
-      // Traer reservas con inicio en este proceso + regularizaciones completadas (columnas reales y livianas)
-      const baseRegCols =
-        'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, datos_actualizados';
-      const [resRes, regResPrimary] = await Promise.all([
-        supabase
+      // Reservas de vacante con inicio en este proceso (paginado si supera 1000)
+      const activeReservasAll: VacancyReservationDetail[] = [];
+      let resStart = 0;
+      while (true) {
+        const { data, error } = await supabase
           .from('reserva_vacantes_detalles')
           .select('id, student_code, student_name, carrera, starting_semester, admission_modality, is_withdrawn')
-          .eq('starting_semester', selectedProcess),
-        supabase
-          .from('regularizacion_ingresantes')
-          .select(`${baseRegCols}, supervision_estado`)
-          .eq('estado', 'Completado')
-          .order('created_at', { ascending: false })
-          .limit(3000),
-      ]);
-
-      let regRes: { data: any[] | null; error: any } = regResPrimary;
-      if (regRes.error && (regRes.error.code === '42703' || regRes.error.code === 'PGRST204')) {
-        regRes = await supabase
-          .from('regularizacion_ingresantes')
-          .select(baseRegCols)
-          .eq('estado', 'Completado')
-          .order('created_at', { ascending: false })
-          .limit(3000);
+          .eq('starting_semester', selectedProcess)
+          .range(resStart, resStart + step - 1);
+        if (error) {
+          console.warn('[RegularizationAdminDashboard] Error cargando reservas:', error);
+          break;
+        }
+        const batch = (data || []) as VacancyReservationDetail[];
+        activeReservasAll.push(...batch);
+        if (batch.length < step) break;
+        resStart += step;
       }
 
-      if (resRes.error) {
-        console.warn('[RegularizationAdminDashboard] Error cargando reservas:', resRes.error);
+      // Regularizaciones completadas PAGINADAS en bloques de 1000 (supera el tope PostgREST max_rows=1000)
+      const baseRegCols =
+        'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, datos_actualizados';
+      const completedRegs: RegularizacionIngresante[] = [];
+      let regStart = 0;
+      let includeSupCol = true;
+      while (true) {
+        const cols = includeSupCol ? `${baseRegCols}, supervision_estado` : baseRegCols;
+        const { data, error } = await supabase
+          .from('regularizacion_ingresantes')
+          .select(cols)
+          .eq('estado', 'Completado')
+          .order('created_at', { ascending: false })
+          .range(regStart, regStart + step - 1);
+
+        if (error) {
+          if (includeSupCol && (error.code === '42703' || error.code === 'PGRST204')) {
+            includeSupCol = false;
+            continue;
+          }
+          throw error;
+        }
+        const batch = (data || []) as unknown as RegularizacionIngresante[];
+        completedRegs.push(...batch);
+        if (batch.length < step) break;
+        regStart += step;
       }
 
-      const completedRegs = (regRes.data || []) as RegularizacionIngresante[];
       setAllRegularizaciones(completedRegs);
 
       // Mapear regularizaciones aplicables a este proceso por DNI
@@ -208,7 +234,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       });
 
       // Sumar ingresantes habilitados por Reserva de Vacante (no retirados) que inician en este proceso
-      const activeReservas = ((resRes.data || []) as VacancyReservationDetail[]).filter((r) => !r.is_withdrawn);
+      const activeReservas = activeReservasAll.filter((r) => !r.is_withdrawn);
 
       // Enriquecer notas, mérito, filial y semestre original de las reservas desde `participantes`
       const reservaDnis = Array.from(
@@ -462,6 +488,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       );
 
     setExportingPdf(true);
+    setPdfProgressText('Preparando planilla...');
     try {
       const suffix = targetCarrera
         ? `${selectedProcess}_${targetCarrera}`
@@ -474,6 +501,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       await exportOfficialRegularizacionPlanillaPdf(sections, {
         operadorNombre: user.name,
         filenameSuffix: suffix,
+        onProgress: (loaded, total) => setPdfProgressText(`Imágenes ${loaded}/${total}...`),
       });
       notify(
         `Planilla Oficial Art. 74 descargada (${sections.length} sección(es), ${subset.length} ingresantes).`,
@@ -483,6 +511,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       notify(`Error generando Planilla PDF: ${err?.message}`, 'error');
     } finally {
       setExportingPdf(false);
+      setPdfProgressText('');
     }
   };
 
@@ -578,7 +607,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
           >
             <span className="material-symbols-outlined text-[17px]">picture_as_pdf</span>
             {exportingPdf
-              ? 'Generando Planilla...'
+              ? pdfProgressText || 'Generando Planilla...'
               : filterModalidad !== 'Todas'
                 ? 'Planilla Art. 74 (Modalidad)'
                 : `Descargar Planilla Oficial ${selectedProcess}`}
@@ -963,7 +992,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredDetailRecords.map((rec, idx) => (
+                  {filteredDetailRecords.slice(0, detailVisibleCount).map((rec, idx) => (
                     <tr key={rec.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-3 text-center font-black text-slate-400">{idx + 1}</td>
                       <td className="py-2.5 px-3 font-mono font-black text-slate-800">{rec.dni}</td>
@@ -1048,6 +1077,20 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                 </tbody>
               </table>
             </div>
+            {filteredDetailRecords.length > detailVisibleCount && (
+              <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-500">
+                  Mostrando {detailVisibleCount} de {filteredDetailRecords.length} registros
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDetailVisibleCount((c) => c + 150)}
+                  className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-[#7B1523] text-white font-black uppercase text-[11px]"
+                >
+                  Mostrar 150 más
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

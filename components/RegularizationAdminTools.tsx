@@ -97,8 +97,8 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
     try {
       const semSet = new Set<string>();
       const [partSemRes, resSemRes, cvModRes] = await Promise.all([
-        supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).limit(3000),
-        supabase.from('reserva_vacantes_detalles').select('starting_semester').not('starting_semester', 'is', null).limit(1000),
+        supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).order('created_at', { ascending: false }).limit(500),
+        supabase.from('reserva_vacantes_detalles').select('starting_semester').not('starting_semester', 'is', null).limit(500),
         supabase.from('cv_modalidades').select('semestre').not('semestre', 'is', null).limit(500),
       ]);
 
@@ -132,14 +132,22 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
   const fetchHabilitados = async () => {
     setLoadingHabilitados(true);
     try {
-      const { data, error } = await supabase
-        .from('regularizacion_habilitados')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(1000);
-      if (!error && data) {
-        setHabilitados(data as RegularizacionHabilitado[]);
+      const allHab: RegularizacionHabilitado[] = [];
+      let start = 0;
+      const step = 1000;
+      while (true) {
+        const { data, error } = await supabase
+          .from('regularizacion_habilitados')
+          .select('id, created_at, dni, nombre, recibo_pago, monto, fecha_pago, proceso, modalidad, observacion, habilitado, cargado_por')
+          .order('created_at', { ascending: false })
+          .range(start, start + step - 1);
+        if (error) break;
+        const batch = (data || []) as RegularizacionHabilitado[];
+        allHab.push(...batch);
+        if (batch.length < step) break;
+        start += step;
       }
+      setHabilitados(allHab);
     } catch (err) {
       console.error('Error cargando habilitados:', err);
     } finally {

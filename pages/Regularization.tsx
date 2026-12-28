@@ -1129,11 +1129,11 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         supabase.from('regularizacion_habilitados').select('*').eq('dni', dni).order('created_at', { ascending: false }).limit(1),
         supabase
           .from('regularizacion_ingresantes')
-          .select('*')
+          .select('id, created_at, dni, nombres_apellidos, semestre, carrera, modalidad, station_id, operador_nombre, estado, datos_actualizados')
           .eq('dni', dni)
           .eq('estado', 'Completado')
           .order('created_at', { ascending: false })
-          .limit(1),
+          .limit(5),
         supabase
           .from('reserva_vacantes_detalles')
           .select('*, batch:reserva_vacantes_bloques(*)')
@@ -1158,10 +1158,6 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       const hab = habRes.data && habRes.data[0] ? (habRes.data[0] as RegularizacionHabilitado) : null;
       setPagoRecord(hab);
 
-      const prevReg =
-        prevRegRes.data && prevRegRes.data[0] ? (prevRegRes.data[0] as RegularizacionIngresante) : null;
-      setExistingRegWarning(prevReg);
-
       // Reserva de vacante activa (priorizar la que coincide con procesos activos y no retirada)
       const reservas = ((reservaRes.data || []) as VacancyReservationDetail[]).filter((r) => !r.is_withdrawn);
       const matchedReserva =
@@ -1171,6 +1167,22 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         reservas[0] ||
         null;
       setActiveReserva(matchedReserva);
+
+      // Advertir "Ya regularizado" SOLO si ya existe una regularización completada para ESTE mismo semestre/proceso (no de años pasados)
+      const targetSems = new Set<string>(
+        [
+          String(activeAdm.SEMESTRE || '').trim().toUpperCase(),
+          String(matchedReserva?.starting_semester || '').trim().toUpperCase(),
+        ].filter(Boolean)
+      );
+      const prevRegsList = (prevRegRes.data || []) as RegularizacionIngresante[];
+      const prevReg =
+        prevRegsList.find((r) => {
+          const rSem = String(r.semestre || '').trim().toUpperCase();
+          const rResInicio = String(r.datos_actualizados?.reserva_vacante?.semestre_inicio || '').trim().toUpperCase();
+          return targetSems.has(rSem) || (rResInicio && targetSems.has(rResInicio));
+        }) || null;
+      setExistingRegWarning(prevReg);
 
       const postulacionExtra: any = postulacionRes.data && postulacionRes.data[0] ? postulacionRes.data[0] : null;
 
@@ -1694,7 +1706,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       )
       .subscribe();
 
-    // 2. Respaldo de polling cada 2 segundos
+    // 2. Respaldo de polling cada 4 segundos (Realtime ya entrega en <300ms; reduce consultas a la mitad)
     const poller = setInterval(async () => {
       if (resolved) return;
       try {
@@ -1709,7 +1721,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           setWaitingSignature(false);
         }
       } catch {}
-    }, 2000);
+    }, 4000);
 
     return () => {
       clearInterval(poller);
@@ -1721,7 +1733,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     if (!selectedParticipant || !activeRegId) return;
     setFinalizing(true);
     try {
-      const { error } = await supabase
+      const { data: finalizedRow, error } = await supabase
         .from('regularizacion_ingresantes')
         .update({
           firma_url: firmaUrl,
@@ -1731,12 +1743,20 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           observacion_anulacion: observacionAnulacion.trim() || avisoIngresosPrevios || null,
           estado: 'Completado',
         })
-        .eq('id', activeRegId);
+        .eq('id', activeRegId)
+        .select(
+          'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, datos_actualizados'
+        )
+        .single();
       if (error) throw error;
 
       setPhase('completed');
       notify('Regularización completada y guardada en la planilla oficial.', 'success');
-      fetchHistory();
+      // Insertar localmente en Mis Regularizaciones sin descargar 250 filas repetidas (ahorro masivo de egress)
+      if (finalizedRow) {
+        const typedRow = finalizedRow as RegularizacionIngresante;
+        setHistoryList((prev) => [typedRow, ...prev.filter((r) => r.id !== typedRow.id)]);
+      }
     } catch (err: any) {
       notify(`Error al finalizar regularización: ${err?.message}`, 'error');
     } finally {
