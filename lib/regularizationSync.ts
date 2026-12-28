@@ -1,0 +1,342 @@
+import {
+  RegularizacionConfig,
+  RegularizacionRequisito,
+  RegularizacionScreenState,
+} from '../types';
+
+export const REGULARIZACION_SCREEN_CHANNEL = 'unsaac_regularizacion_screen';
+export const REGULARIZACION_SCREEN_STORAGE_KEY = 'unsaac_regularizacion_screen_state';
+export const REGULARIZACION_PC_ID_KEY = 'unsaac_regularizacion_pc_instance_id';
+export const REGULARIZACION_STATION_KEY = 'unsaac_regularizacion_station_id';
+
+export const DEFAULT_REGULARIZACION_REQUISITOS: RegularizacionRequisito[] = [
+  { id: 'dni_copia', nombre: 'Copia de DNI vigente (ambas caras)', obligatorio: true },
+  { id: 'certificado_estudios', nombre: 'Certificado de Estudios Secundarios original / CLA', obligatorio: true },
+  { id: 'partida_nacimiento', nombre: 'Partida de Nacimiento original', obligatorio: true },
+  { id: 'recibo_pago', nombre: 'Voucher / Recibo de pago por derecho de regularización', obligatorio: true },
+  { id: 'fotografia', nombre: 'Fotografía tamaño carné (fondo blanco)', obligatorio: false },
+  { id: 'declaracion_jurada', nombre: 'Declaración Jurada / Documentos específicos de modalidad', obligatorio: false },
+];
+
+export const DEFAULT_REGULARIZACION_CONFIG: RegularizacionConfig = {
+  id: 'default',
+  requisitos_generales: DEFAULT_REGULARIZACION_REQUISITOS,
+  requisitos_por_modalidad: {},
+  parametros: {
+    exigir_padron_pagos: false,
+    exigir_todos_requisitos: true,
+    proceso_activo: '',
+    cantidad_mesas: 12,
+    texto_conformidad_ticket:
+      'El ingresante declara conformidad con sus datos personales verificados y documentos entregados en la Dirección de Admisión UNSAAC.',
+  },
+};
+
+export function getOrCreatePcInstanceId(): string {
+  try {
+    const existing = localStorage.getItem(REGULARIZACION_PC_ID_KEY);
+    if (existing) return existing;
+    const newId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `pc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(REGULARIZACION_PC_ID_KEY, newId);
+    return newId;
+  } catch {
+    return `pc-mem-${Date.now()}`;
+  }
+}
+
+export function normalizeModalityKey(raw?: string | null): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Obtiene los requisitos aplicables a una modalidad específica.
+ * Prioriza configuración exacta o normalizada de `requisitos_por_modalidad`;
+ * si no hay una lista propia para esa modalidad, usa `requisitos_generales`.
+ */
+export function resolveRequirementsForModality(
+  config: RegularizacionConfig,
+  modalidad?: string | null
+): { items: RegularizacionRequisito[]; matchedModality: string | null } {
+  const byMod = config.requisitos_por_modalidad || {};
+  const targetNorm = normalizeModalityKey(modalidad);
+
+  if (targetNorm) {
+    // 1. Coincidencia exacta / normalizada
+    for (const [modKey, reqs] of Object.entries(byMod)) {
+      if (Array.isArray(reqs) && reqs.length > 0 && normalizeModalityKey(modKey) === targetNorm) {
+        return { items: reqs, matchedModality: modKey };
+      }
+    }
+    // 2. Coincidencia parcial (ej. "CONCURSO ORDINARIO" matchea "CONCURSO DE ADMISIÓN ORDINARIO 2026-I")
+    for (const [modKey, reqs] of Object.entries(byMod)) {
+      const kNorm = normalizeModalityKey(modKey);
+      if (
+        Array.isArray(reqs) &&
+        reqs.length > 0 &&
+        kNorm.length >= 4 &&
+        (targetNorm.includes(kNorm) || kNorm.includes(targetNorm))
+      ) {
+        return { items: reqs, matchedModality: modKey };
+      }
+    }
+  }
+
+  const fallback =
+    Array.isArray(config.requisitos_generales) && config.requisitos_generales.length > 0
+      ? config.requisitos_generales
+      : DEFAULT_REGULARIZACION_REQUISITOS;
+  return { items: fallback, matchedModality: null };
+}
+
+let sharedBroadcastChannel: BroadcastChannel | null = null;
+function getChannel(): BroadcastChannel | null {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return null;
+    if (!sharedBroadcastChannel) {
+      sharedBroadcastChannel = new BroadcastChannel(REGULARIZACION_SCREEN_CHANNEL);
+    }
+    return sharedBroadcastChannel;
+  } catch {
+    return null;
+  }
+}
+
+export function broadcastExtendedScreenState(state: RegularizacionScreenState): void {
+  try {
+    localStorage.setItem(REGULARIZACION_SCREEN_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  try {
+    const ch = getChannel();
+    ch?.postMessage({ type: 'SYNC_STATE', payload: state });
+  } catch {
+    // Ignore BroadcastChannel errors
+  }
+
+  try {
+    const electronAPI = (window as any).electronAPI;
+    if (electronAPI?.syncExtendedScreen) {
+      electronAPI.syncExtendedScreen(state);
+    }
+  } catch {
+    // Ignore IPC errors
+  }
+}
+
+export function readStoredExtendedScreenState(): RegularizacionScreenState | null {
+  try {
+    const raw = localStorage.getItem(REGULARIZACION_SCREEN_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as RegularizacionScreenState;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeExtendedScreenState(
+  onState: (state: RegularizacionScreenState) => void
+): () => void {
+  const cleanups: Array<() => void> = [];
+
+  // 1. BroadcastChannel (Web & Electron same-origin)
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(REGULARIZACION_SCREEN_CHANNEL);
+      ch.onmessage = (ev) => {
+        if (ev?.data?.type === 'SYNC_STATE' && ev.data.payload) {
+          onState(ev.data.payload as RegularizacionScreenState);
+        }
+      };
+      cleanups.push(() => {
+        try {
+          ch.close();
+        } catch {}
+      });
+    }
+  } catch {}
+
+  // 2. Fallback storage event (cross-tab Web)
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === REGULARIZACION_SCREEN_STORAGE_KEY && e.newValue) {
+      try {
+        onState(JSON.parse(e.newValue));
+      } catch {}
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  cleanups.push(() => window.removeEventListener('storage', onStorage));
+
+  // 3. Electron IPC (Monitor 2 nativo)
+  const electronAPI = (window as any).electronAPI;
+  if (electronAPI?.onExtendedScreenState) {
+    const unsubIpc = electronAPI.onExtendedScreenState((payload: RegularizacionScreenState) => {
+      if (payload) onState(payload);
+    });
+    if (typeof unsubIpc === 'function') cleanups.push(unsubIpc);
+  }
+
+  // Pull initial state from Electron IPC or localStorage
+  if (electronAPI?.requestExtendedScreenState) {
+    electronAPI
+      .requestExtendedScreenState()
+      .then((initial: RegularizacionScreenState | null) => {
+        if (initial) onState(initial);
+      })
+      .catch(() => {});
+  }
+
+  const stored = readStoredExtendedScreenState();
+  if (stored) onState(stored);
+
+  return () => {
+    cleanups.forEach((fn) => fn());
+  };
+}
+
+let webPopupRef: Window | null = null;
+
+export async function openExtendedScreenWindow(
+  initialState: RegularizacionScreenState
+): Promise<{ ok: boolean; mode: 'electron' | 'web'; message?: string; hasSecondaryDisplay?: boolean }> {
+  broadcastExtendedScreenState(initialState);
+
+  const electronAPI = (window as any).electronAPI;
+  if (electronAPI?.openExtendedScreen) {
+    const res = await electronAPI.openExtendedScreen(initialState);
+    if (res?.success) {
+      return {
+        ok: true,
+        mode: 'electron',
+        hasSecondaryDisplay: Boolean(res.hasSecondaryDisplay),
+        message: res.hasSecondaryDisplay
+          ? 'Pantalla Extendida abierta automáticamente en el Monitor 2.'
+          : 'Pantalla Extendida abierta en ventana auxiliar (arrástrela al Monitor 2 si conecta uno).',
+      };
+    }
+    return { ok: false, mode: 'electron', message: res?.error || 'No se pudo abrir Pantalla Extendida en Electron.' };
+  }
+
+  // Entorno Web (Chrome/Edge): abrir ventana emergente dedicada
+  const targetUrl = `${window.location.origin}${window.location.pathname}#/regularizacion-pantalla`;
+  if (webPopupRef && !webPopupRef.closed) {
+    webPopupRef.focus();
+    broadcastExtendedScreenState(initialState);
+    return {
+      ok: true,
+      mode: 'web',
+      message: 'Pantalla Extendida enfocada. Arrástrela al Monitor 2 y presione F11.',
+    };
+  }
+
+  const popup = window.open(
+    targetUrl,
+    'unsaac_regularizacion_pantalla_2',
+    'popup=yes,width=1280,height=800,menubar=no,toolbar=no,location=no,status=no'
+  );
+  if (!popup) {
+    return {
+      ok: false,
+      mode: 'web',
+      message: 'El navegador bloqueó la ventana emergente. Permita popups para abrir la Pantalla Extendida.',
+    };
+  }
+  webPopupRef = popup;
+  setTimeout(() => broadcastExtendedScreenState(initialState), 600);
+  setTimeout(() => broadcastExtendedScreenState(initialState), 1500);
+  return {
+    ok: true,
+    mode: 'web',
+    message: 'Pantalla Extendida abierta. Arrástrela al segundo monitor y presione F11.',
+  };
+}
+
+export async function closeExtendedScreenWindow(): Promise<void> {
+  const electronAPI = (window as any).electronAPI;
+  if (electronAPI?.closeExtendedScreen) {
+    await electronAPI.closeExtendedScreen();
+  }
+  if (webPopupRef && !webPopupRef.closed) {
+    try {
+      webPopupRef.close();
+    } catch {}
+  }
+  webPopupRef = null;
+}
+
+/**
+ * Mejora el contraste de la huella digital capturada por DigitalPersona (BiometricBridge.exe)
+ * para que salga nítida y con fondo blanco limpio al imprimirse en la Planilla Final.
+ */
+export async function enhanceFingerprintForPrint(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return resolve(dataUrl);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = imgData.data;
+
+        // Calcular luminancia mínima y máxima para auto-niveles
+        let minL = 255;
+        let maxL = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          if (lum < minL) minL = lum;
+          if (lum > maxL) maxL = lum;
+        }
+        const span = Math.max(1, maxL - minL);
+
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          let norm = ((lum - minL) / span) * 255;
+          // Aumentar contraste suave para crestas bien definidas sobre fondo blanco
+          norm = (norm - 128) * 1.45 + 128;
+          const v = norm > 215 ? 255 : Math.max(0, Math.min(255, Math.round(norm)));
+          d[i] = v;
+          d[i + 1] = v;
+          d[i + 2] = v;
+          d[i + 3] = 255;
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+        resolve(canvas.toDataURL('image/png', 1.0));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+  const binary = atob(parts[1]);
+  const len = binary.length;
+  const u8 = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    u8[i] = binary.charCodeAt(i);
+  }
+  return new Blob([u8], { type: mime });
+}

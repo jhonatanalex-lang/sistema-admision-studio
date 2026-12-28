@@ -33,6 +33,8 @@ import { VacancyEvolution } from './pages/VacancyEvolution';
 import { ExamBudget } from './pages/ExamBudget';
 import { IngresantesReport } from './pages/IngresantesReport';
 import { PostulantEntryControl } from './pages/PostulantEntryControl';
+import { Regularization } from './pages/Regularization';
+import { RegularizationScreen } from './pages/RegularizationScreen';
 import { Login } from './pages/Login';
 import { Unsubscribe } from './pages/Unsubscribe';
 import { PublicDocumentVerification } from './pages/PublicDocumentVerification';
@@ -252,6 +254,12 @@ function App() {
   const getContextualTransition = () => {
     try {
       const path = (window.location.hash || '') + (window.location.pathname || '') + (window.location.search || '');
+      if (path.includes('regularizacion-pantalla')) {
+        return {
+          message: 'Preparando Pantalla del Ingresante...',
+          subMessage: 'Regularización de Información y Documentos · UNSAAC',
+        };
+      }
       if (path.includes('seguimiento-personal')) {
         return {
           message: 'Cargando seguimiento de personal...',
@@ -298,20 +306,25 @@ function App() {
       {!isCheckingAuth && (
         <HashRouter>
           <ToastContainer toasts={toasts} onClose={removeToast} />
-        {!user ? (
         <Routes>
-          <Route path="/login" element={<Login onLogin={(u) => { setUser(u); addToast(`Bienvenido, ${u.name}`); }} />} />
-          <Route path="/staff-confirm" element={<StaffConfirmation />} />
-          <Route path="/seguimiento-personal" element={<StaffTrackingPublic />} />
-          <Route path="/unsubscribe" element={<Unsubscribe />} />
-          <Route path="/validar/:code" element={<PublicDocumentVerification />} />
-          <Route path="/validar" element={<PublicDocumentVerification />} />
-          <Route path="/verificar/:code" element={<PublicDocumentVerification />} />
-          <Route path="/verificar" element={<PublicDocumentVerification />} />
-          <Route path="*" element={<Navigate to="/login" replace />} />
-        </Routes>
-      ) : (
-        <div className="flex h-screen w-full bg-[#f8fafc] overflow-hidden">
+          <Route path="/regularizacion-pantalla" element={<RegularizationScreen />} />
+          <Route
+            path="*"
+            element={
+              !user ? (
+                <Routes>
+                  <Route path="/login" element={<Login onLogin={(u) => { setUser(u); addToast(`Bienvenido, ${u.name}`); }} />} />
+                  <Route path="/staff-confirm" element={<StaffConfirmation />} />
+                  <Route path="/seguimiento-personal" element={<StaffTrackingPublic />} />
+                  <Route path="/unsubscribe" element={<Unsubscribe />} />
+                  <Route path="/validar/:code" element={<PublicDocumentVerification />} />
+                  <Route path="/validar" element={<PublicDocumentVerification />} />
+                  <Route path="/verificar/:code" element={<PublicDocumentVerification />} />
+                  <Route path="/verificar" element={<PublicDocumentVerification />} />
+                  <Route path="*" element={<Navigate to="/login" replace />} />
+                </Routes>
+              ) : (
+                <div className="flex h-screen w-full bg-[#f8fafc] overflow-hidden">
           <ChatBot />
           <Sidebar user={user} onLogout={handleLogout} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
           
@@ -360,6 +373,9 @@ function App() {
                 )}
                 {(user.role === 'Administrador' || user.role === 'Director' || (user.role === 'Operador' && user.permissions?.includes('view_control_ingreso'))) && (
                   <Route path="/entry-control" element={<PostulantEntryControl user={user} notify={addToast} />} />
+                )}
+                {(user.role === 'Administrador' || user.role === 'Director' || (user.role === 'Operador' && user.permissions?.includes('view_regularizacion'))) && (
+                  <Route path="/regularizacion" element={<Regularization user={user} notify={addToast} />} />
                 )}
                 {(user.role === 'Administrador' || user.role === 'Director' || (user.role === 'Operador' && user.permissions?.includes('view_actas'))) && (
                   <Route path="/actas" element={<MeetingMinutes user={user} notify={addToast} />} />
@@ -423,9 +439,12 @@ function App() {
             </div>
           </main>
         </div>
+              )
+            }
+          />
+        </Routes>
+      </HashRouter>
       )}
-    </HashRouter>
-    )}
     </>
   );
 }

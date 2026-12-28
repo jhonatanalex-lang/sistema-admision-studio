@@ -56,7 +56,8 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
     { id: 'view_presupuesto', label: 'Presupuesto de Examen' },
     { id: 'upload_csv', label: 'Cargar Archivos CSV / Padrones' },
     { id: 'view_personal', label: 'Gestión de Personal' },
-    { id: 'view_reporte_ingresantes', label: 'Reporte Oficial de Ingresantes' }
+    { id: 'view_reporte_ingresantes', label: 'Reporte Oficial de Ingresantes' },
+    { id: 'view_regularizacion', label: 'Regularización de Información y Documentos' }
   ];
 
   // Own Password State

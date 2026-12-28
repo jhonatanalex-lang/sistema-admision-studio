@@ -29,6 +29,7 @@ const navItems: (NavItem & { permission?: string })[] = [
   { label: 'Charlas y Citas Colegios', icon: 'co_present', path: '/school-talks', roles: ['Administrador', 'Director'], permission: 'view_charlas_colegios' },
   { label: 'Control Asistencia', icon: 'fingerprint', path: '/attendance', permission: 'view_asistencia' },
   { label: 'Control de Ingreso', icon: 'barcode_scanner', path: '/entry-control', roles: ['Administrador', 'Director', 'Operador'], permission: 'view_control_ingreso' },
+  { label: 'Regularización', icon: 'how_to_reg', path: '/regularizacion', roles: ['Administrador', 'Director'], permission: 'view_regularizacion' },
   { label: 'Adjudicaciones', icon: 'stars', path: '/adjudication', roles: ['Administrador', 'Director'], permission: 'view_adjudicaciones' },
   { label: 'Evolución Vacantes', icon: 'trending_up', path: '/vacancy-evolution', roles: ['Administrador', 'Director'], permission: 'view_vacancy_evolution' },
   { label: 'Pre-revisión Postulantes', icon: 'plagiarism', path: '/pre-review', roles: ['Administrador', 'Director'], permission: 'view_pre_review' },

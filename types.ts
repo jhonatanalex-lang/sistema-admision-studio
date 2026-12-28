@@ -684,3 +684,158 @@ export interface SimulacroCalificacionConsolidado {
   created_at?: string;
   updated_at?: string;
 }
+
+// --- MÓDULO: REGULARIZACIÓN DE INFORMACIÓN Y DOCUMENTOS ---
+export interface RegularizacionRequisito {
+  id: string;
+  nombre: string;
+  obligatorio: boolean;
+}
+
+export interface RegularizacionParametros {
+  exigir_padron_pagos: boolean;
+  exigir_todos_requisitos: boolean;
+  proceso_activo: string;
+  cantidad_mesas: number;
+  texto_conformidad_ticket: string;
+}
+
+export interface RegularizacionConfig {
+  id: string;
+  updated_at?: string;
+  updated_by?: string | null;
+  requisitos_generales: RegularizacionRequisito[];
+  requisitos_por_modalidad: Record<string, RegularizacionRequisito[]>;
+  parametros: RegularizacionParametros;
+}
+
+export interface RegularizacionHabilitado {
+  id: string;
+  created_at?: string;
+  dni: string;
+  nombre?: string | null;
+  recibo_pago?: string | null;
+  monto?: string | null;
+  fecha_pago?: string | null;
+  proceso?: string | null;
+  modalidad?: string | null;
+  observacion?: string | null;
+  habilitado: boolean;
+  cargado_por?: string | null;
+}
+
+export interface RegularizacionEstacion {
+  station_id: string;
+  pc_instance_id?: string | null;
+  pc_label?: string | null;
+  operador_dni?: string | null;
+  operador_nombre?: string | null;
+  pc_heartbeat_at?: string | null;
+  mobile_device_id?: string | null;
+  mobile_label?: string | null;
+  mobile_heartbeat_at?: string | null;
+  qr_bloqueado?: boolean;
+  updated_at?: string | null;
+}
+
+export interface RegularizacionDocumentoEntregado {
+  id: string;
+  nombre: string;
+  obligatorio: boolean;
+  entregado: boolean;
+}
+
+export interface RegularizacionIngresoPrevio {
+  id?: string;
+  carrera: string;
+  modalidad: string;
+  semestre: string;
+  anio: string;
+  fecha_ingreso?: string;
+  nota?: string;
+  omerito?: string;
+}
+
+export interface RegularizacionIngresante {
+  id: string;
+  created_at: string;
+  participante_id?: string | null;
+  dni: string;
+  nombres_apellidos: string;
+  carrera?: string | null;
+  modalidad?: string | null;
+  semestre?: string | null;
+  anio?: string | null;
+  datos_actualizados?: Record<string, any>;
+  documentos_entregados?: RegularizacionDocumentoEntregado[];
+  ingresos_previos?: RegularizacionIngresoPrevio[];
+  numero_ingreso: number;
+  anula_ingresos_previos: boolean;
+  observacion_anulacion?: string | null;
+  firma_url?: string | null;
+  huella_url?: string | null;
+  ticket_impreso?: boolean;
+  station_id?: string | null;
+  operador_dni?: string | null;
+  operador_nombre?: string | null;
+  estado: 'En Proceso' | 'Completado' | 'Anulado';
+}
+
+export interface RegularizacionFirmaCola {
+  id: string;
+  created_at: string;
+  updated_at?: string;
+  station_id: string;
+  regularizacion_id?: string | null;
+  dni: string;
+  nombres_apellidos: string;
+  carrera?: string | null;
+  modalidad?: string | null;
+  semestre?: string | null;
+  documentos_resumen?: string | null;
+  aviso_ingresos_previos?: string | null;
+  status: 'pendiente' | 'firmado' | 'cancelado';
+  firma_url?: string | null;
+  firmado_at?: string | null;
+}
+
+export interface RegularizacionWizardFieldItem {
+  key: string;
+  label: string;
+  value: string;
+  sublabel?: string;
+  editable: boolean;
+  verified: boolean;
+}
+
+export interface RegularizacionScreenState {
+  stationId: string;
+  mode: 'idle' | 'precheck' | 'wizard' | 'biometric' | 'signing' | 'completed';
+  updatedAt: number;
+  ingresante?: {
+    dni: string;
+    nombres: string;
+    carrera: string;
+    modalidad: string;
+    semestre: string;
+    anio: string;
+    nota?: string;
+    omerito?: string;
+    filial?: string;
+  } | null;
+  numeroIngreso?: number;
+  anulaIngresosPrevios?: boolean;
+  ingresosPrevios?: RegularizacionIngresoPrevio[];
+  avisoIngresosPrevios?: string | null;
+  pagoVerificado?: boolean | null;
+  reciboPago?: string | null;
+  documentos?: RegularizacionDocumentoEntregado[];
+  wizardStepIndex?: number;
+  wizardFields?: RegularizacionWizardFieldItem[];
+  ticketImpreso?: boolean;
+  huellaCapturando?: boolean;
+  huellaUrl?: string | null;
+  firmaEsperando?: boolean;
+  firmaUrl?: string | null;
+}
+

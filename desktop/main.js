@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, screen } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -6,6 +6,8 @@ const { fork, execFile } = require("child_process");
 const { autoUpdater } = require("electron-updater");
 
 let mainWindow = null;
+let extendedScreenWindow = null;
+let lastExtendedScreenState = null;
 let backendProcess = null;
 let biometricProcess = null;
 
@@ -298,6 +300,10 @@ function createWindow() {
   });
 
   mainWindow.on("closed", () => {
+    if (extendedScreenWindow && !extendedScreenWindow.isDestroyed()) {
+      try { extendedScreenWindow.close(); } catch (e) {}
+    }
+    extendedScreenWindow = null;
     mainWindow = null;
   });
 }
@@ -950,5 +956,145 @@ ipcMain.handle("print-ticket-80mm", async (event, payload) => {
     }
   });
 });
+
+// --- PANTALLA EXTENDIDA (DOBLE MONITOR PARA REGULARIZACIÓN DE INGRESANTES) ---
+function resolveIndexFilePath() {
+  let indexPath = path.join(app.getAppPath(), "frontend/dist/index.html");
+  if (!fs.existsSync(indexPath)) {
+    indexPath = path.join(__dirname, "frontend/dist/index.html");
+  }
+  if (!fs.existsSync(indexPath)) {
+    indexPath = path.join(__dirname, "../frontend/dist/index.html");
+  }
+  return indexPath;
+}
+
+ipcMain.handle("get-extended-screen-status", async () => {
+  try {
+    const displays = screen.getAllDisplays();
+    const primary = screen.getPrimaryDisplay();
+    const secondary = displays.find((d) => d.id !== primary.id);
+    return {
+      isOpen: Boolean(extendedScreenWindow && !extendedScreenWindow.isDestroyed()),
+      displaysCount: displays.length,
+      hasSecondaryDisplay: Boolean(secondary)
+    };
+  } catch (err) {
+    return { isOpen: false, displaysCount: 1, hasSecondaryDisplay: false };
+  }
+});
+
+ipcMain.handle("open-extended-screen", async (event, initialPayload) => {
+  try {
+    if (initialPayload) {
+      lastExtendedScreenState = initialPayload;
+    }
+
+    const displays = screen.getAllDisplays();
+    const primary = screen.getPrimaryDisplay();
+    const secondary = displays.find((d) => d.id !== primary.id);
+
+    if (extendedScreenWindow && !extendedScreenWindow.isDestroyed()) {
+      extendedScreenWindow.show();
+      if (secondary) {
+        extendedScreenWindow.setBounds(secondary.bounds);
+        extendedScreenWindow.setFullScreen(true);
+      }
+      if (lastExtendedScreenState) {
+        extendedScreenWindow.webContents.send("extended-screen-state", lastExtendedScreenState);
+      }
+      return {
+        success: true,
+        alreadyOpen: true,
+        displaysCount: displays.length,
+        hasSecondaryDisplay: Boolean(secondary)
+      };
+    }
+
+    const winOpts = {
+      title: "Pantalla del Ingresante — Dirección de Admisión UNSAAC",
+      autoHideMenuBar: true,
+      backgroundColor: "#0f172a",
+      webPreferences: {
+        preload: path.join(__dirname, "preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false
+      }
+    };
+
+    if (secondary) {
+      winOpts.x = secondary.bounds.x;
+      winOpts.y = secondary.bounds.y;
+      winOpts.width = secondary.bounds.width;
+      winOpts.height = secondary.bounds.height;
+      winOpts.fullscreen = true;
+    } else {
+      winOpts.width = 1180;
+      winOpts.height = 760;
+    }
+
+    extendedScreenWindow = new BrowserWindow(winOpts);
+
+    extendedScreenWindow.on("closed", () => {
+      extendedScreenWindow = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("extended-screen-closed");
+      }
+    });
+
+    extendedScreenWindow.webContents.on("did-finish-load", () => {
+      if (lastExtendedScreenState && extendedScreenWindow && !extendedScreenWindow.isDestroyed()) {
+        extendedScreenWindow.webContents.send("extended-screen-state", lastExtendedScreenState);
+      }
+    });
+
+    if (isDev) {
+      await extendedScreenWindow.loadURL("http://127.0.0.1:3000/#/regularizacion-pantalla");
+    } else {
+      const indexPath = resolveIndexFilePath();
+      await extendedScreenWindow.loadFile(indexPath, { hash: "/regularizacion-pantalla" });
+    }
+
+    return {
+      success: true,
+      alreadyOpen: false,
+      displaysCount: displays.length,
+      hasSecondaryDisplay: Boolean(secondary)
+    };
+  } catch (err) {
+    console.error("[Electron] Error abriendo Pantalla Extendida:", err);
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle("close-extended-screen", async () => {
+  try {
+    if (extendedScreenWindow && !extendedScreenWindow.isDestroyed()) {
+      extendedScreenWindow.close();
+    }
+    extendedScreenWindow = null;
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle("sync-extended-screen", async (event, payload) => {
+  try {
+    lastExtendedScreenState = payload;
+    if (extendedScreenWindow && !extendedScreenWindow.isDestroyed()) {
+      extendedScreenWindow.webContents.send("extended-screen-state", payload);
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle("request-extended-screen-state", async () => {
+  return lastExtendedScreenState;
+});
+
 
 
