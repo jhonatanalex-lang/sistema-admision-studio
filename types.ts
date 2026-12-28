@@ -695,7 +695,9 @@ export interface RegularizacionRequisito {
 export interface RegularizacionParametros {
   exigir_padron_pagos: boolean;
   exigir_todos_requisitos: boolean;
+  exigir_proceso_activo?: boolean;
   proceso_activo: string;
+  procesos_activos?: string[];
   cantidad_mesas: number;
   texto_conformidad_ticket: string;
 }
@@ -829,6 +831,7 @@ export interface RegularizacionScreenState {
   avisoIngresosPrevios?: string | null;
   pagoVerificado?: boolean | null;
   reciboPago?: string | null;
+  reservaVacanteAviso?: string | null;
   documentos?: RegularizacionDocumentoEntregado[];
   wizardStepIndex?: number;
   wizardFields?: RegularizacionWizardFieldItem[];

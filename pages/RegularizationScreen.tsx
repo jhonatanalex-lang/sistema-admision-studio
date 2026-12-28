@@ -80,6 +80,16 @@ export const RegularizationScreen: React.FC = () => {
         </div>
       </header>
 
+      {/* Banner de Reserva de Vacante (cuando un ingresante de semestre anterior inicia en el proceso activo) */}
+      {screenState.mode !== 'idle' && screenState.reservaVacanteAviso && (
+        <div className="px-6 py-2.5 bg-sky-900/90 border-b border-sky-400/50 flex items-center justify-center gap-2.5 shrink-0">
+          <span className="material-symbols-outlined text-2xl text-sky-300">event_available</span>
+          <p className="text-xs md:text-sm font-black uppercase tracking-wide text-sky-100">
+            {screenState.reservaVacanteAviso}
+          </p>
+        </div>
+      )}
+
       {/* Banner Persistente de Alerta de Reingreso (2°, 3° Ingreso) */}
       {screenState.mode !== 'idle' && screenState.anulaIngresosPrevios && (
         <div className="px-6 py-3.5 bg-gradient-to-r from-red-700 via-rose-700 to-red-700 border-b-2 border-amber-300/80 flex items-center justify-center gap-3 shrink-0 shadow-md">

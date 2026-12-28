@@ -10,6 +10,30 @@ export interface PlanillaExportMeta {
   operadorNombre?: string;
 }
 
+export interface OfficialPlanillaRow {
+  dni: string;
+  nombres: string;
+  omerito: string;
+  nota: string;
+  regularizado: boolean;
+  firmaUrl?: string | null;
+  huellaUrl?: string | null;
+  esReserva?: boolean;
+  semestreIngresoOriginal?: string | null;
+  anulaPrevios?: boolean;
+  numeroIngreso?: number;
+}
+
+export interface OfficialPlanillaSection {
+  proceso: string;
+  modalidad: string;
+  escuela: string;
+  area?: string | null;
+  filial?: string | null;
+  fechaIngreso?: string | null;
+  rows: OfficialPlanillaRow[];
+}
+
 const UNSAAC_ESCUDO_URL =
   'https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png';
 
@@ -54,6 +78,352 @@ async function loadImageAsDataUrl(url?: string | null): Promise<string | null> {
   });
 }
 
+/**
+ * PLANILLA OFICIAL FINAL DE REGULARIZACIÓN (ART. 74 DEL REGLAMENTO DE ADMISIÓN)
+ * - Formato A4 Vertical oficial (1 sección/página nueva por cada Modalidad + Escuela Profesional).
+ * - Incluye TODOS los ingresantes de esa modalidad/escuela ordenados por Orden de Mérito.
+ * - Muestra firma impresa y huella impresa en la fila exacta del ingresante regularizado.
+ * - Los ingresantes que no regularizaron figuran marcados explícitamente como "NO REGULARIZÓ".
+ * - Pie de página con Fecha de Ingreso (única del examen) y Fecha de Emisión de Planilla.
+ */
+export async function exportOfficialRegularizacionPlanillaPdf(
+  sections: OfficialPlanillaSection[],
+  meta: { operadorNombre?: string; filenameSuffix?: string } = {}
+): Promise<void> {
+  if (!sections || sections.length === 0) return;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
+  const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
+
+  // Precargar escudo y todas las imágenes únicas de firmas y huellas
+  const uniqueUrls = new Set<string>();
+  sections.forEach((sec) => {
+    sec.rows.forEach((r) => {
+      if (r.firmaUrl) uniqueUrls.add(r.firmaUrl);
+      if (r.huellaUrl) uniqueUrls.add(r.huellaUrl);
+    });
+  });
+
+  const urlList = Array.from(uniqueUrls);
+  const [escudoData, ...loadedImages] = await Promise.all([
+    loadImageAsDataUrl(UNSAAC_ESCUDO_URL),
+    ...urlList.map((u) => loadImageAsDataUrl(u)),
+  ]);
+
+  const imgCache = new Map<string, string | null>();
+  urlList.forEach((u, idx) => imgCache.set(u, loadedImages[idx]));
+
+  const fechaEmisionStr = new Date().toLocaleString('es-PE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  // Guardar la fecha de ingreso que corresponde a cada número de página para el pie de página
+  const pageFooterInfo = new Map<number, { fechaIngreso: string; escuela: string; modalidad: string }>();
+
+  const drawOfficialHeader = (sec: OfficialPlanillaSection) => {
+    // Franja institucional rojo UNSAAC
+    doc.setFillColor(123, 21, 35);
+    doc.rect(0, 0, pageWidth, 5.5, 'F');
+
+    if (escudoData) {
+      try {
+        doc.addImage(escudoData, 'PNG', 11, 8, 16, 18.5);
+      } catch {}
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(123, 21, 35);
+    doc.text('UNIVERSIDAD NACIONAL DE SAN ANTONIO ABAD DEL CUSCO', pageWidth / 2 + 4, 13.5, {
+      align: 'center',
+    });
+
+    doc.setFontSize(10);
+    doc.setTextColor(51, 65, 85);
+    doc.text('DIRECCIÓN DE ADMISIÓN', pageWidth / 2 + 4, 18.5, { align: 'center' });
+
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      'PLANILLA DE REGULARIZACIÓN DE INFORMACIÓN Y DOCUMENTOS (ART. 74)',
+      pageWidth / 2 + 4,
+      23.8,
+      { align: 'center' }
+    );
+
+    // Línea divisoria dorada/institucional
+    doc.setDrawColor(123, 21, 35);
+    doc.setLineWidth(0.5);
+    doc.line(10, 28, pageWidth - 10, 28);
+
+    // Subtítulos oficiales: Modalidad, Escuela Profesional y Área
+    const totalIng = sec.rows.length;
+    const totalReg = sec.rows.filter((r) => r.regularizado).length;
+    const totalNoReg = totalIng - totalReg;
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(10, 30, pageWidth - 20, 17, 1.5, 1.5, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(123, 21, 35);
+    doc.text(
+      `MODALIDAD: ${(sec.modalidad || '—').toUpperCase()}   (${(sec.proceso || '').toUpperCase()})`,
+      13,
+      35
+    );
+
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    const areaTxt = sec.area ? `   •   ÁREA: ${String(sec.area).toUpperCase()}` : '';
+    const filialTxt = sec.filial && sec.filial.toUpperCase() !== 'CUSCO' ? ` (${sec.filial.toUpperCase()})` : '';
+    doc.text(`ESCUELA PROFESIONAL: ${(sec.escuela || '—').toUpperCase()}${filialTxt}${areaTxt}`, 13, 40.2);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Total Ingresantes: ${totalIng}   |   Regularizaron: ${totalReg}   |   No Regularizaron: ${totalNoReg}`,
+      13,
+      44.8
+    );
+  };
+
+  sections.forEach((sec, secIndex) => {
+    if (secIndex > 0) {
+      doc.addPage('a4', 'portrait');
+    }
+
+    const startPage = doc.getNumberOfPages();
+    drawOfficialHeader(sec);
+    pageFooterInfo.set(startPage, {
+      fechaIngreso: sec.fechaIngreso || '—',
+      escuela: sec.escuela,
+      modalidad: sec.modalidad,
+    });
+
+    const tableBody = sec.rows.map((r, idx) => {
+      const notes: string[] = [];
+      if (r.esReserva && r.semestreIngresoOriginal) {
+        notes.push(`Reserva (${r.semestreIngresoOriginal})`);
+      }
+      if (r.anulaPrevios && (r.numeroIngreso || 1) > 1) {
+        notes.push(`${r.numeroIngreso}° Ing. (Anula ant.)`);
+      }
+      const nameText = notes.length > 0
+        ? `${(r.nombres || '-').toUpperCase()}\n[${notes.join(' • ')}]`
+        : (r.nombres || '-').toUpperCase();
+
+      return [
+        String(idx + 1),
+        r.dni || '-',
+        nameText,
+        r.omerito || '-',
+        r.nota || '-',
+        r.regularizado ? '' : 'NO REGULARIZÓ',
+        r.regularizado ? '' : 'NO REGULARIZÓ',
+      ];
+    });
+
+    autoTable(doc, {
+      startY: 50,
+      margin: { top: 50, left: 10, right: 10, bottom: 24 },
+      head: [['N°', 'DNI', 'APELLIDOS Y NOMBRES', 'ORD.', 'NOTA', 'FIRMA', 'HUELLA']],
+      body: tableBody,
+      theme: 'grid',
+      headStyles: {
+        fillColor: [123, 21, 35],
+        textColor: 255,
+        fontSize: 7.5,
+        fontStyle: 'bold',
+        halign: 'center',
+        valign: 'middle',
+      },
+      styles: {
+        fontSize: 7.5,
+        valign: 'middle',
+        minCellHeight: 22,
+        cellPadding: 1.8,
+        textColor: [15, 23, 42],
+        lineColor: [180, 190, 205],
+        lineWidth: 0.2,
+      },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 9, fontStyle: 'bold' },
+        1: { halign: 'center', cellWidth: 19, fontStyle: 'bold' },
+        2: { cellWidth: 60, fontStyle: 'bold' },
+        3: { halign: 'center', cellWidth: 12, fontStyle: 'bold' },
+        4: { halign: 'center', cellWidth: 14, fontStyle: 'bold' },
+        5: { halign: 'center', cellWidth: 48 },
+        6: { halign: 'center', cellWidth: 28 },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body') {
+          const rowItem = sec.rows[data.row.index];
+          if (rowItem && !rowItem.regularizado) {
+            data.cell.styles.fillColor = [254, 242, 242]; // Rojo pastel muy suave
+            if (data.column.index === 5 || data.column.index === 6) {
+              data.cell.styles.textColor = [185, 28, 28];
+              data.cell.styles.fontStyle = 'bold';
+              data.cell.styles.fontSize = 7;
+            }
+          }
+        }
+      },
+      didDrawCell: (data) => {
+        if (data.section !== 'body') return;
+        const rowItem = sec.rows[data.row.index];
+        if (!rowItem || !rowItem.regularizado) return;
+
+        // Columna 5: Firma del ingresante
+        if (data.column.index === 5) {
+          const firmaData = rowItem.firmaUrl ? imgCache.get(rowItem.firmaUrl) : null;
+          if (firmaData) {
+            try {
+              const padX = 2;
+              const padY = 1.5;
+              const boxW = data.cell.width - padX * 2;
+              const boxH = data.cell.height - padY * 2;
+              doc.addImage(
+                firmaData,
+                'PNG',
+                data.cell.x + padX,
+                data.cell.y + padY,
+                boxW,
+                boxH,
+                undefined,
+                'FAST'
+              );
+            } catch {}
+          } else {
+            doc.setFontSize(6.5);
+            doc.setTextColor(130, 140, 155);
+            doc.text(
+              'Regularizó (sin img)',
+              data.cell.x + data.cell.width / 2,
+              data.cell.y + data.cell.height / 2 + 1,
+              { align: 'center' }
+            );
+          }
+        }
+
+        // Columna 6: Huella digital del ingresante
+        if (data.column.index === 6) {
+          const huellaData = rowItem.huellaUrl ? imgCache.get(rowItem.huellaUrl) : null;
+          if (huellaData) {
+            try {
+              const padY = 1.5;
+              const drawH = data.cell.height - padY * 2;
+              const drawW = Math.min(data.cell.width - 4, drawH * 0.78);
+              const drawX = data.cell.x + (data.cell.width - drawW) / 2;
+              doc.addImage(
+                huellaData,
+                'PNG',
+                drawX,
+                data.cell.y + padY,
+                drawW,
+                drawH,
+                undefined,
+                'FAST'
+              );
+            } catch {}
+          } else {
+            doc.setFontSize(6.5);
+            doc.setTextColor(130, 140, 155);
+            doc.text(
+              'Sin huella',
+              data.cell.x + data.cell.width / 2,
+              data.cell.y + data.cell.height / 2 + 1,
+              { align: 'center' }
+            );
+          }
+        }
+      },
+      didDrawPage: () => {
+        const currentPg = doc.getNumberOfPages();
+        if (!pageFooterInfo.has(currentPg)) {
+          drawOfficialHeader(sec);
+          pageFooterInfo.set(currentPg, {
+            fechaIngreso: sec.fechaIngreso || '—',
+            escuela: sec.escuela,
+            modalidad: sec.modalidad,
+          });
+        }
+      },
+    });
+
+    // Firmas institucionales al final de cada escuela/planilla
+    const finalY = (doc as any).lastAutoTable?.finalY || 140;
+    let sigY = finalY + 18;
+    if (sigY > pageHeight - 30) {
+      doc.addPage('a4', 'portrait');
+      drawOfficialHeader(sec);
+      pageFooterInfo.set(doc.getNumberOfPages(), {
+        fechaIngreso: sec.fechaIngreso || '—',
+        escuela: sec.escuela,
+        modalidad: sec.modalidad,
+      });
+      sigY = 72;
+    }
+
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.35);
+    doc.line(25, sigY, 85, sigY);
+    doc.line(pageWidth - 85, sigY, pageWidth - 25, sigY);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text('COMISIÓN DE REGULARIZACIÓN', 55, sigY + 4.2, { align: 'center' });
+    doc.text('DIRECCIÓN DE ADMISIÓN — V° B°', pageWidth - 55, sigY + 4.2, { align: 'center' });
+  });
+
+  // Dibujar pie de página uniforme en TODAS las páginas (Fecha de Ingreso + Fecha de Emisión + Página X de Y)
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    const info = pageFooterInfo.get(p);
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.line(10, pageHeight - 16, pageWidth - 10, pageHeight - 16);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Fecha de Ingreso: ${info?.fechaIngreso || '—'}`, 10, pageHeight - 11.2);
+    doc.text(`Fecha de Emisión de Planilla: ${fechaEmisionStr}`, pageWidth / 2, pageHeight - 11.2, {
+      align: 'center',
+    });
+    doc.text(`Página ${p} de ${totalPages}`, pageWidth - 10, pageHeight - 11.2, { align: 'right' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(120, 130, 145);
+    doc.text(
+      `Art. 74 Reglamento de Admisión UNSAAC — El ingresante que no regularice pierde su vacante.${meta.operadorNombre ? `   •   Emitido por: ${meta.operadorNombre}` : ''}`,
+      10,
+      pageHeight - 6.8
+    );
+  }
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  const safeSuffix = (meta.filenameSuffix || 'Oficial')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .slice(0, 40);
+  doc.save(`Planilla_Regularizacion_${safeSuffix}_${stamp}.pdf`);
+}
+
+/**
+ * Reporte operativo consolidado (solo atendidos, con firmas y huellas) — útil para control diario de ventanillas.
+ */
 export async function exportRegularizacionPlanillaPdf(
   records: RegularizacionIngresante[],
   meta: PlanillaExportMeta = {}
@@ -62,7 +432,6 @@ export async function exportRegularizacionPlanillaPdf(
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
-  // Precargar escudo + firmas + huellas en paralelo
   const [escudoData, ...imagePairs] = await Promise.all([
     loadImageAsDataUrl(UNSAAC_ESCUDO_URL),
     ...records.map(async (r) => ({
@@ -75,7 +444,6 @@ export async function exportRegularizacionPlanillaPdf(
   const imgMap = new Map<string, { firma: string | null; huella: string | null }>();
   imagePairs.forEach((p) => imgMap.set(p.id, { firma: p.firma, huella: p.huella }));
 
-  // Encabezado Institucional
   doc.setFillColor(123, 21, 35);
   doc.rect(0, 0, pageWidth, 5, 'F');
 
@@ -92,21 +460,17 @@ export async function exportRegularizacionPlanillaPdf(
 
   doc.setFontSize(9.5);
   doc.setTextColor(51, 65, 85);
-  doc.text('DIRECCIÓN DE ADMISIÓN — OFICINA DE REGULARIZACIÓN', pageWidth / 2, 18, { align: 'center' });
+  doc.text('DIRECCIÓN DE ADMISIÓN — REPORTE OPERATIVO DE REGULARIZACIÓN', pageWidth / 2, 18, { align: 'center' });
 
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    (meta.titulo || 'PLANILLA CONSOLIDADA DE REGULARIZACIÓN DE INFORMACIÓN Y DOCUMENTOS').toUpperCase(),
+    (meta.titulo || 'RELACIÓN DE INGRESANTES REGULARIZADOS POR VENTANILLA').toUpperCase(),
     pageWidth / 2,
     24,
     { align: 'center' }
   );
 
-  // Subtítulo / filtros y resumen
-  const totalCount = records.length;
-  const reingresosCount = records.filter((r) => r.anula_ingresos_previos || (r.numero_ingreso || 1) > 1).length;
-  const conBiometriaCount = records.filter((r) => r.firma_url && r.huella_url).length;
   const fechaGen = new Date().toLocaleString('es-PE', {
     day: '2-digit',
     month: '2-digit',
@@ -118,195 +482,64 @@ export async function exportRegularizacionPlanillaPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
-  const filterLine = [
-    meta.subtitulo || null,
-    meta.fechaFiltro ? `Fecha: ${meta.fechaFiltro}` : null,
-    meta.stationFiltro && meta.stationFiltro !== 'Todas' ? `Ventanilla: ${meta.stationFiltro}` : 'Ventanillas: Todas',
-    `Total: ${totalCount}`,
-    `Con Firma + Huella: ${conBiometriaCount}`,
-    reingresosCount > 0 ? `Reingresos (2°+): ${reingresosCount}` : null,
-    `Emitido: ${fechaGen}`,
-  ]
-    .filter(Boolean)
-    .join('   |   ');
-  doc.text(filterLine, pageWidth / 2, 29, { align: 'center' });
+  doc.text(
+    `Total atendidos: ${records.length}   |   Emitido: ${fechaGen}${meta.operadorNombre ? `   |   Admin: ${meta.operadorNombre}` : ''}`,
+    pageWidth / 2,
+    29,
+    { align: 'center' }
+  );
 
-  const tableBody = records.map((rec, idx) => {
-    const docsList = Array.isArray(rec.documentos_entregados) ? rec.documentos_entregados : [];
-    const delivered = docsList.filter((d) => d.entregado).length;
-    const ingTag =
-      rec.anula_ingresos_previos || (rec.numero_ingreso || 1) > 1
-        ? `${rec.numero_ingreso}° (Anula ant.)`
-        : '1° Ing.';
-    const horaStr = rec.created_at
-      ? new Date(rec.created_at).toLocaleString('es-PE', {
-          day: '2-digit',
-          month: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      : '-';
-
-    return [
-      String(idx + 1),
-      rec.dni || '-',
-      (rec.nombres_apellidos || '-').toUpperCase(),
-      `${(rec.carrera || '-').toUpperCase()}\n${rec.modalidad || ''} ${rec.semestre ? `(${rec.semestre})` : ''}`.trim(),
-      `${ingTag}\n${rec.station_id || '-'} • ${horaStr}`,
-      docsList.length > 0 ? `${delivered}/${docsList.length} docs` : 'OK',
-      '', // Firma impresa (se dibuja en didDrawCell)
-      '', // Huella impresa (se dibuja en didDrawCell)
-    ];
-  });
+  const tableBody = records.map((rec, idx) => [
+    String(idx + 1),
+    rec.dni || '-',
+    (rec.nombres_apellidos || '-').toUpperCase(),
+    `${(rec.carrera || '-').toUpperCase()}\n${rec.modalidad || ''} (${rec.semestre || rec.anio || ''})`,
+    `${rec.operador_nombre || '-'}\n${rec.station_id || '-'}`,
+    '',
+    '',
+  ]);
 
   autoTable(doc, {
     startY: 32,
-    margin: { left: 10, right: 10, bottom: 20 },
-    head: [
-      [
-        'N°',
-        'DNI',
-        'APELLIDOS Y NOMBRES',
-        'ESCUELA PROFESIONAL / MODALIDAD',
-        'INGRESO / MESA',
-        'DOCS',
-        'FIRMA DEL INGRESANTE',
-        'HUELLA DIGITAL',
-      ],
-    ],
+    margin: { left: 10, right: 10, bottom: 16 },
+    head: [['N°', 'DNI', 'APELLIDOS Y NOMBRES', 'CARRERA / MODALIDAD', 'OPERADOR / MESA', 'FIRMA', 'HUELLA']],
     body: tableBody,
     theme: 'grid',
-    headStyles: {
-      fillColor: [123, 21, 35],
-      textColor: 255,
-      fontSize: 7.5,
-      fontStyle: 'bold',
-      halign: 'center',
-      valign: 'middle',
-    },
-    styles: {
-      fontSize: 7.5,
-      valign: 'middle',
-      minCellHeight: 22,
-      cellPadding: 2,
-      textColor: [15, 23, 42],
-      lineColor: [180, 190, 205],
-      lineWidth: 0.2,
-    },
+    headStyles: { fillColor: [123, 21, 35], textColor: 255, fontSize: 7.5, fontStyle: 'bold', halign: 'center' },
+    styles: { fontSize: 7.5, valign: 'middle', minCellHeight: 22, cellPadding: 2, textColor: [15, 23, 42] },
     columnStyles: {
       0: { halign: 'center', cellWidth: 9 },
       1: { halign: 'center', cellWidth: 20, fontStyle: 'bold' },
       2: { cellWidth: 56, fontStyle: 'bold' },
-      3: { cellWidth: 64 },
-      4: { halign: 'center', cellWidth: 32, fontSize: 6.8 },
-      5: { halign: 'center', cellWidth: 16, fontSize: 7 },
-      6: { halign: 'center', cellWidth: 52 },
-      7: { halign: 'center', cellWidth: 28 },
+      3: { cellWidth: 66 },
+      4: { halign: 'center', cellWidth: 42, fontSize: 6.8 },
+      5: { halign: 'center', cellWidth: 54 },
+      6: { halign: 'center', cellWidth: 30 },
     },
     didDrawCell: (hookData) => {
       if (hookData.section !== 'body') return;
       const rec = records[hookData.row.index];
       if (!rec) return;
       const imgs = imgMap.get(rec.id);
-
-      // Columna 6: Firma Impresa (horizontal)
-      if (hookData.column.index === 6) {
-        if (imgs?.firma) {
-          try {
-            const padX = 2;
-            const padY = 1.5;
-            const boxW = hookData.cell.width - padX * 2;
-            const boxH = hookData.cell.height - padY * 2;
-            doc.addImage(
-              imgs.firma,
-              'PNG',
-              hookData.cell.x + padX,
-              hookData.cell.y + padY,
-              boxW,
-              boxH,
-              undefined,
-              'FAST'
-            );
-          } catch {}
-        } else {
-          doc.setFontSize(6.5);
-          doc.setTextColor(150, 150, 150);
-          doc.text(
-            'Sin firma',
-            hookData.cell.x + hookData.cell.width / 2,
-            hookData.cell.y + hookData.cell.height / 2 + 1,
-            { align: 'center' }
-          );
-        }
+      if (hookData.column.index === 5 && imgs?.firma) {
+        try {
+          doc.addImage(imgs.firma, 'PNG', hookData.cell.x + 2, hookData.cell.y + 1.5, hookData.cell.width - 4, hookData.cell.height - 3, undefined, 'FAST');
+        } catch {}
       }
-
-      // Columna 7: Huella Impresa (vertical / centrada)
-      if (hookData.column.index === 7) {
-        if (imgs?.huella) {
-          try {
-            const padY = 1.5;
-            const drawH = hookData.cell.height - padY * 2;
-            const drawW = Math.min(hookData.cell.width - 4, drawH * 0.78);
-            const drawX = hookData.cell.x + (hookData.cell.width - drawW) / 2;
-            doc.addImage(
-              imgs.huella,
-              'PNG',
-              drawX,
-              hookData.cell.y + padY,
-              drawW,
-              drawH,
-              undefined,
-              'FAST'
-            );
-          } catch {}
-        } else {
-          doc.setFontSize(6.5);
-          doc.setTextColor(150, 150, 150);
-          doc.text(
-            'Sin huella',
-            hookData.cell.x + hookData.cell.width / 2,
-            hookData.cell.y + hookData.cell.height / 2 + 1,
-            { align: 'center' }
-          );
-        }
+      if (hookData.column.index === 6 && imgs?.huella) {
+        try {
+          const drawH = hookData.cell.height - 3;
+          const drawW = Math.min(hookData.cell.width - 4, drawH * 0.78);
+          doc.addImage(imgs.huella, 'PNG', hookData.cell.x + (hookData.cell.width - drawW) / 2, hookData.cell.y + 1.5, drawW, drawH, undefined, 'FAST');
+        } catch {}
       }
     },
     didDrawPage: (pageData) => {
       doc.setFontSize(7);
       doc.setTextColor(120, 130, 145);
-      doc.text(
-        `Dirección de Admisión UNSAAC • Planilla de Regularización • Página ${pageData.pageNumber}`,
-        10,
-        pageHeight - 6
-      );
-      if (meta.operadorNombre) {
-        doc.text(`Generado por: ${meta.operadorNombre}`, pageWidth - 10, pageHeight - 6, {
-          align: 'right',
-        });
-      }
+      doc.text(`Dirección de Admisión UNSAAC • Página ${pageData.pageNumber}`, 10, pageHeight - 6);
     },
   });
 
-  // Bloque de firmas de cierre en la última página
-  const finalY = (doc as any).lastAutoTable?.finalY || 140;
-  let sigY = finalY + 20;
-  if (sigY > pageHeight - 20) {
-    doc.addPage();
-    sigY = 38;
-  }
-
-  doc.setDrawColor(100, 116, 139);
-  doc.setLineWidth(0.35);
-
-  doc.line(45, sigY, 115, sigY);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(51, 65, 85);
-  doc.text('RESPONSABLE DE VENTANILLA / OPERADOR', 80, sigY + 4.5, { align: 'center' });
-
-  doc.line(pageWidth - 115, sigY, pageWidth - 45, sigY);
-  doc.text('DIRECCIÓN DE ADMISIÓN — V° B°', pageWidth - 80, sigY + 4.5, { align: 'center' });
-
-  const stamp = new Date().toISOString().slice(0, 10);
-  doc.save(`Planilla_Regularizacion_UNSAAC_${stamp}.pdf`);
+  doc.save(`Reporte_Operativo_Regularizacion_${new Date().toISOString().slice(0, 10)}.pdf`);
 }

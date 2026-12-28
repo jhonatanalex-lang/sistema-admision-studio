@@ -12,6 +12,8 @@ export interface RegularizacionTicketData {
   modalidad: string;
   semestre: string;
   anio: string;
+  procesoDisplay?: string | null;
+  tipoDocumento?: string | null;
   nota?: string;
   omerito?: string;
   filial?: string;
@@ -323,7 +325,7 @@ function buildConstanciaBodyHtml(data: RegularizacionTicketData): string {
     </div>
 
     <div class="dni-box center">
-      <div class="dni-big">DNI: ${escapeHtml(data.dni)}</div>
+      <div class="dni-big">${escapeHtml(data.tipoDocumento || 'DNI')}: ${escapeHtml(data.dni)}</div>
       <div class="name-big upper">${escapeHtml(data.nombresApellidos)}</div>
     </div>
 
@@ -346,7 +348,7 @@ function buildConstanciaBodyHtml(data: RegularizacionTicketData): string {
       </tr>
       <tr>
         <td class="lbl">PROCESO:</td>
-        <td class="val bold">${escapeHtml(data.semestre || data.anio)} ${data.filial ? `• ${escapeHtml(data.filial)}` : ''}</td>
+        <td class="val bold">${escapeHtml(data.procesoDisplay || data.semestre || data.anio)} ${data.filial ? `• ${escapeHtml(data.filial)}` : ''}</td>
       </tr>
       ${
         data.omerito || data.nota
@@ -417,7 +419,7 @@ function buildDocumentSlipBodyHtml(data: RegularizacionTicketData): string {
   const deliveredCount = (data.documentos || []).filter((d) => d.entregado).length;
   const totalDocs = (data.documentos || []).length;
   const barcodeSvg = generateDniBarcodeSvg(data.dni);
-  const procesoText = (data.semestre || data.anio || '—').toUpperCase();
+  const procesoText = (data.procesoDisplay || data.semestre || data.anio || '—').toUpperCase();
   const areaText = data.area ? String(data.area).trim().toUpperCase() : '—';
 
   return `
@@ -454,7 +456,7 @@ function buildDocumentSlipBodyHtml(data: RegularizacionTicketData): string {
     <!-- DATOS EN LETRA NORMAL: NOMBRE Y DNI -->
     <div class="slip-normal-block">
       <div class="slip-normal-row"><strong>Nombre:</strong> ${escapeHtml(data.nombresApellidos)}</div>
-      <div class="slip-normal-row"><strong>DNI:</strong> ${escapeHtml(data.dni)}</div>
+      <div class="slip-normal-row"><strong>${escapeHtml(data.tipoDocumento || 'DNI')}:</strong> ${escapeHtml(data.dni)}</div>
       <div class="slip-normal-row" style="font-size:9px;">
         Mesa: ${escapeHtml(data.stationId)} • Docs: ${deliveredCount}/${totalDocs} • ${escapeHtml(nowStr)}
       </div>

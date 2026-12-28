@@ -18,6 +18,52 @@ export const DEFAULT_REGULARIZACION_REQUISITOS: RegularizacionRequisito[] = [
   { id: 'declaracion_jurada', nombre: 'Declaración Jurada / Documentos específicos de modalidad', obligatorio: false },
 ];
 
+export const CANONICAL_MODALITY_FAMILIES: string[] = [
+  'ORDINARIO',
+  'PRIMERA OPORTUNIDAD',
+  'CEPRU ORDINARIO',
+  'CEPRU PRIMERA OPORTUNIDAD',
+  'CEPRU INTENSIVO',
+  'PRIMEROS PUESTOS',
+  'TRASLADO INTERNO',
+  'TRASLADO EXTERNO',
+  'GRADUADOS Y TITULADOS',
+  'DEPORTISTAS CALIFICADOS',
+  'PERSONAS CON DISCAPACIDAD',
+  'VICTIMAS DE LA VIOLENCIA',
+  'COMUNIDADES NATIVAS / CONVENIOS',
+  'BECA 18 / PRONABEC',
+  'OTRAS MODALIDADES',
+];
+
+export const DISCAPACIDADES_OFICIALES: string[] = [
+  'Ninguna',
+  'Autismo',
+  'Discapacidad Motriz',
+  'Discapacidad Visual',
+  'Disminuidos Visuales',
+  'Discapacidad Auditiva',
+  'Discapacidad Fisica',
+  'Discapacidad Mental',
+  'Discapacidad Intelectual',
+  'Enfermedades Raras',
+  'Estenosis Congénita de la Válvula Aortica',
+  'Hemiplejia no Identificada',
+  'No Cuenta con Información',
+  'Multidiscapacidad',
+  'Parálisis Cerebral',
+  'Sordoceguera, Superdotación',
+  'Sindrome de Asperger',
+  'Transtorno del Espectro Autista',
+  'T. por Déficit de Atención con Hiperactividad',
+  'T. Especifico del Aprendizaje',
+  'T. Mentales y del Comportamiento',
+  'Talla Baja',
+  'Talento',
+  'Visual y Esquema Corporal',
+  'Otros',
+];
+
 export const DEFAULT_REGULARIZACION_CONFIG: RegularizacionConfig = {
   id: 'default',
   requisitos_generales: DEFAULT_REGULARIZACION_REQUISITOS,
@@ -25,7 +71,9 @@ export const DEFAULT_REGULARIZACION_CONFIG: RegularizacionConfig = {
   parametros: {
     exigir_padron_pagos: false,
     exigir_todos_requisitos: true,
+    exigir_proceso_activo: false,
     proceso_activo: '',
+    procesos_activos: [],
     cantidad_mesas: 12,
     texto_conformidad_ticket:
       'El ingresante declara conformidad con sus datos personales verificados y documentos entregados en la Dirección de Admisión UNSAAC.',
@@ -57,34 +105,84 @@ export function normalizeModalityKey(raw?: string | null): string {
 }
 
 /**
+ * Clasifica cualquier examen con año/semestre (ej. "CONCURSO DE ADMISIÓN ORDINARIO 2026-I",
+ * "CEPRU DE PRIMERA OPORTUNIDAD 2027") en su familia canónica de modalidad sin año.
+ */
+export function detectModalityFamily(rawModalidad?: string | null): string {
+  const norm = normalizeModalityKey(rawModalidad).replace(/\b(19|20)\d{2}(-[IV]+)?\b/g, '').trim();
+  if (!norm) return 'OTRAS MODALIDADES';
+
+  if (norm.includes('CEPRU') && (norm.includes('PRIMERA OPORTUNIDAD') || norm.includes('1RA OPORTUNIDAD'))) {
+    return 'CEPRU PRIMERA OPORTUNIDAD';
+  }
+  if (norm.includes('CEPRU') && norm.includes('INTENSIVO')) {
+    return 'CEPRU INTENSIVO';
+  }
+  if (norm.includes('CEPRU')) {
+    return 'CEPRU ORDINARIO';
+  }
+  if (norm.includes('PRIMERA OPORTUNIDAD') || norm.includes('1RA OPORTUNIDAD')) {
+    return 'PRIMERA OPORTUNIDAD';
+  }
+  if (norm.includes('PRIMEROS PUESTOS') || norm.includes('PRIMER PUESTO') || norm.includes('EXCELENCIA')) {
+    return 'PRIMEROS PUESTOS';
+  }
+  if (norm.includes('TRASLADO INTERNO')) {
+    return 'TRASLADO INTERNO';
+  }
+  if (norm.includes('TRASLADO EXTERNO') || norm.includes('TRASLADO')) {
+    return 'TRASLADO EXTERNO';
+  }
+  if (norm.includes('GRADUADO') || norm.includes('TITULADO')) {
+    return 'GRADUADOS Y TITULADOS';
+  }
+  if (norm.includes('DEPORTISTA')) {
+    return 'DEPORTISTAS CALIFICADOS';
+  }
+  if (norm.includes('DISCAPACIDAD') || norm.includes('CONADIS')) {
+    return 'PERSONAS CON DISCAPACIDAD';
+  }
+  if (norm.includes('VICTIMA') || norm.includes('VIOLENCIA') || norm.includes('TERRORISMO') || norm.includes('PIR')) {
+    return 'VICTIMAS DE LA VIOLENCIA';
+  }
+  if (norm.includes('COMUNIDAD') || norm.includes('NATIVA') || norm.includes('CONVENIO') || norm.includes('AMAZONIC')) {
+    return 'COMUNIDADES NATIVAS / CONVENIOS';
+  }
+  if (norm.includes('BECA') || norm.includes('PRONABEC')) {
+    return 'BECA 18 / PRONABEC';
+  }
+  if (norm.includes('ORDINARIO')) {
+    return 'ORDINARIO';
+  }
+  return 'OTRAS MODALIDADES';
+}
+
+/**
  * Obtiene los requisitos aplicables a una modalidad específica.
- * Prioriza configuración exacta o normalizada de `requisitos_por_modalidad`;
- * si no hay una lista propia para esa modalidad, usa `requisitos_generales`.
+ * Prioriza: (1) coincidencia exacta/normalizada, (2) coincidencia por familia canónica
+ * (ej. cualquier Ordinario -> "ORDINARIO", cualquier CEPRU Primera Oportunidad -> "CEPRU PRIMERA OPORTUNIDAD"),
+ * (3) fallback a `requisitos_generales`.
  */
 export function resolveRequirementsForModality(
   config: RegularizacionConfig,
   modalidad?: string | null
-): { items: RegularizacionRequisito[]; matchedModality: string | null } {
+): { items: RegularizacionRequisito[]; matchedModality: string | null; detectedFamily: string } {
   const byMod = config.requisitos_por_modalidad || {};
   const targetNorm = normalizeModalityKey(modalidad);
+  const detectedFamily = detectModalityFamily(modalidad);
 
   if (targetNorm) {
     // 1. Coincidencia exacta / normalizada
     for (const [modKey, reqs] of Object.entries(byMod)) {
       if (Array.isArray(reqs) && reqs.length > 0 && normalizeModalityKey(modKey) === targetNorm) {
-        return { items: reqs, matchedModality: modKey };
+        return { items: reqs, matchedModality: modKey, detectedFamily };
       }
     }
-    // 2. Coincidencia parcial (ej. "CONCURSO ORDINARIO" matchea "CONCURSO DE ADMISIÓN ORDINARIO 2026-I")
+    // 2. Coincidencia por familia canónica (sin años ni semestres)
+    const familyNorm = normalizeModalityKey(detectedFamily);
     for (const [modKey, reqs] of Object.entries(byMod)) {
-      const kNorm = normalizeModalityKey(modKey);
-      if (
-        Array.isArray(reqs) &&
-        reqs.length > 0 &&
-        kNorm.length >= 4 &&
-        (targetNorm.includes(kNorm) || kNorm.includes(targetNorm))
-      ) {
-        return { items: reqs, matchedModality: modKey };
+      if (Array.isArray(reqs) && reqs.length > 0 && normalizeModalityKey(modKey) === familyNorm) {
+        return { items: reqs, matchedModality: modKey, detectedFamily };
       }
     }
   }
@@ -93,7 +191,7 @@ export function resolveRequirementsForModality(
     Array.isArray(config.requisitos_generales) && config.requisitos_generales.length > 0
       ? config.requisitos_generales
       : DEFAULT_REGULARIZACION_REQUISITOS;
-  return { items: fallback, matchedModality: null };
+  return { items: fallback, matchedModality: null, detectedFamily };
 }
 
 let sharedBroadcastChannel: BroadcastChannel | null = null;

@@ -10,7 +10,10 @@ import {
   ToastMessage,
   User,
 } from '../types';
-import { DEFAULT_REGULARIZACION_REQUISITOS } from '../lib/regularizationSync';
+import {
+  CANONICAL_MODALITY_FAMILIES,
+  DEFAULT_REGULARIZACION_REQUISITOS,
+} from '../lib/regularizationSync';
 
 interface RegularizationAdminToolsProps {
   user: User;
@@ -33,9 +36,11 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
 }) => {
   const [section, setSection] = useState<'requisitos' | 'pagos' | 'parametros'>('requisitos');
 
-  // --- A. Requisitos por Modalidad ---
+  // --- A. Requisitos por Modalidad (agrupado por familia canónica sin año) ---
   const [draftConfig, setDraftConfig] = useState<RegularizacionConfig>(config);
-  const [availableModalities, setAvailableModalities] = useState<string[]>([]);
+  const [availableModalities, setAvailableModalities] = useState<string[]>(CANONICAL_MODALITY_FAMILIES);
+  const [availableProcesses, setAvailableProcesses] = useState<string[]>([]);
+  const [customProcessInput, setCustomProcessInput] = useState('');
   const [selectedModalityKey, setSelectedModalityKey] = useState<string>('__GENERAL__');
   const [customModalityInput, setCustomModalityInput] = useState('');
   const [newReqName, setNewReqName] = useState('');
@@ -61,25 +66,57 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
   }, [config]);
 
   useEffect(() => {
-    loadModalitiesCatalog();
+    loadModalitiesAndProcesses();
     fetchHabilitados();
   }, []);
 
-  const loadModalitiesCatalog = async () => {
+  const parseSemRank = (sem: string): number => {
+    const m = String(sem || '').match(/(20\d{2}|19\d{2})/);
+    const y = m ? parseInt(m[1], 10) : 0;
+    const u = String(sem || '').toUpperCase();
+    const h = u.includes('II') ? 2 : u.includes('I') ? 1 : 0;
+    return y * 10 + h;
+  };
+
+  const loadModalitiesAndProcesses = async () => {
+    // 1. Familias canónicas limpias (sin años) + cualquier llave personalizada ya guardada
+    const modSet = new Set<string>(CANONICAL_MODALITY_FAMILIES);
+    Object.keys(config.requisitos_por_modalidad || {}).forEach((k) => {
+      if (k && k.trim()) modSet.add(k.trim().toUpperCase());
+    });
+    setAvailableModalities(Array.from(modSet));
+
+    // 2. Semestres reales desde participantes + reserva_vacantes_detalles (del más reciente al más antiguo)
     try {
-      const modSet = new Set<string>();
-      const [cvRes, partRes] = await Promise.all([
-        supabase.from('cv_modalidades').select('nombre').limit(300),
-        supabase.from('participantes').select('MODALIDAD').not('MODALIDAD', 'is', null).limit(1000),
+      const semSet = new Set<string>();
+      const [partSemRes, resSemRes, cvModRes] = await Promise.all([
+        supabase.from('participantes').select('SEMESTRE').not('SEMESTRE', 'is', null).limit(3000),
+        supabase.from('reserva_vacantes_detalles').select('starting_semester').not('starting_semester', 'is', null).limit(1000),
+        supabase.from('cv_modalidades').select('semestre').not('semestre', 'is', null).limit(500),
       ]);
-      (cvRes.data || []).forEach((m: any) => {
-        if (m?.nombre && String(m.nombre).trim()) modSet.add(String(m.nombre).trim().toUpperCase());
+
+      (partSemRes.data || []).forEach((r: any) => {
+        const s = String(r?.SEMESTRE || '').trim().toUpperCase();
+        if (s && s !== '-') semSet.add(s);
       });
-      (partRes.data || []).forEach((p: any) => {
-        if (p?.MODALIDAD && String(p.MODALIDAD).trim()) modSet.add(String(p.MODALIDAD).trim().toUpperCase());
+      (resSemRes.data || []).forEach((r: any) => {
+        const s = String(r?.starting_semester || '').trim().toUpperCase();
+        if (s && s !== '-') semSet.add(s);
       });
-      Object.keys(config.requisitos_por_modalidad || {}).forEach((k) => modSet.add(k));
-      setAvailableModalities(Array.from(modSet).sort((a, b) => a.localeCompare(b, 'es')));
+      (cvModRes.data || []).forEach((r: any) => {
+        const s = String(r?.semestre || '').trim().toUpperCase();
+        if (s && s !== '-') semSet.add(s);
+      });
+
+      (config.parametros?.procesos_activos || []).forEach((s) => {
+        if (s && s.trim()) semSet.add(s.trim().toUpperCase());
+      });
+      if (config.parametros?.proceso_activo) {
+        semSet.add(config.parametros.proceso_activo.trim().toUpperCase());
+      }
+
+      const sorted = Array.from(semSet).sort((a, b) => parseSemRank(b) - parseSemRank(a) || b.localeCompare(a));
+      setAvailableProcesses(sorted);
     } catch {
       // ignore
     }
@@ -418,7 +455,7 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
           {/* Columna izquierda: Selector de Modalidades */}
           <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col gap-3">
             <h3 className="text-xs font-black uppercase tracking-widest text-slate-500">
-              1. Seleccione Modalidad
+              1. Seleccione Tipo de Modalidad (Aplica a todos los años)
             </h3>
 
             <button
@@ -878,7 +915,119 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
               </div>
             </label>
 
-            <div className="grid grid-cols-2 gap-3">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={Boolean(draftConfig.parametros.exigir_proceso_activo)}
+                onChange={(e) =>
+                  setDraftConfig((prev) => ({
+                    ...prev,
+                    parametros: { ...prev.parametros, exigir_proceso_activo: e.target.checked },
+                  }))
+                }
+              />
+              <div>
+                <p className="text-xs font-black text-slate-800 uppercase">
+                  Exigir pertenecer a un Proceso Activo (o Reserva de Vacante vigente)
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Si está activo, los operadores solo podrán regularizar ingresantes de los procesos seleccionados abajo o con Reserva de Vacante cuyo semestre de inicio coincida con ellos.
+                </p>
+              </div>
+            </label>
+
+            {/* Selector inteligente de hasta 3 Procesos Activos (del más reciente al más antiguo) */}
+            <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-slate-700 block">
+                    Procesos / Semestres Activos para Regularización (máx. 3)
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-medium">
+                    Incluye automáticamente ingresantes antiguos con Reserva de Vacante cuyo inicio coincida.
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-white border text-[10px] font-black text-[#7B1523]">
+                  {(draftConfig.parametros.procesos_activos || []).length}/3
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {availableProcesses.slice(0, 18).map((sem) => {
+                  const selectedList = draftConfig.parametros.procesos_activos || [];
+                  const isSelected = selectedList.includes(sem);
+                  return (
+                    <button
+                      key={sem}
+                      type="button"
+                      onClick={() => {
+                        let next: string[];
+                        if (isSelected) {
+                          next = selectedList.filter((s) => s !== sem);
+                        } else {
+                          if (selectedList.length >= 3) {
+                            notify('Puede seleccionar máximo 3 semestres activos a la vez.', 'warning');
+                            return;
+                          }
+                          next = [...selectedList, sem];
+                        }
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          parametros: {
+                            ...prev.parametros,
+                            procesos_activos: next,
+                            proceso_activo: next[0] || '',
+                          },
+                        }));
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-black uppercase transition-all ${
+                        isSelected
+                          ? 'bg-[#7B1523] text-white border-[#7B1523] shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:border-[#7B1523]'
+                      }`}
+                    >
+                      {isSelected ? '✓ ' : ''}
+                      {sem}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-1.5 pt-1">
+                <input
+                  type="text"
+                  value={customProcessInput}
+                  onChange={(e) => setCustomProcessInput(e.target.value.toUpperCase())}
+                  placeholder="Agregar otro semestre (ej. 2027-I)..."
+                  className="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-bold uppercase outline-none focus:border-[#7B1523]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = customProcessInput.trim().toUpperCase();
+                    if (!clean) return;
+                    if (!availableProcesses.includes(clean)) {
+                      setAvailableProcesses((prev) => [clean, ...prev]);
+                    }
+                    const current = draftConfig.parametros.procesos_activos || [];
+                    if (!current.includes(clean) && current.length < 3) {
+                      const next = [...current, clean];
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        parametros: { ...prev.parametros, procesos_activos: next, proceso_activo: next[0] || '' },
+                      }));
+                    }
+                    setCustomProcessInput('');
+                  }}
+                  className="px-3 h-8 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-black uppercase"
+                >
+                  + Añadir
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] font-black uppercase text-slate-500">Cantidad de Mesas</span>
                 <input
@@ -899,21 +1048,16 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
                 />
               </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-black uppercase text-slate-500">Proceso Activo (Opcional)</span>
-                <input
-                  type="text"
-                  value={draftConfig.parametros.proceso_activo || ''}
-                  onChange={(e) =>
-                    setDraftConfig((prev) => ({
-                      ...prev,
-                      parametros: { ...prev.parametros, proceso_activo: e.target.value },
-                    }))
-                  }
-                  placeholder="Ej: 2026-I"
-                  className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-bold"
-                />
-              </label>
+              <div className="flex flex-col justify-end">
+                <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-600">
+                  Activos:{' '}
+                  <span className="text-[#7B1523] font-black">
+                    {(draftConfig.parametros.procesos_activos || []).length > 0
+                      ? (draftConfig.parametros.procesos_activos || []).join(', ')
+                      : 'Todos los procesos (sin filtro)'}
+                  </span>
+                </div>
+              </div>
             </div>
 
             <label className="flex flex-col gap-1">

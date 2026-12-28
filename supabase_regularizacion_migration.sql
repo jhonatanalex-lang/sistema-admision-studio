@@ -206,3 +206,8 @@ BEGIN
         ALTER PUBLICATION supabase_realtime ADD TABLE public.regularizacion_estaciones;
     END IF;
 END $$;
+
+-- 9. Columnas opcionales en participantes para tipo de documento (DNI/CE/Pasaporte) y ubigeo de domicilio
+ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS tipo_documento text;
+ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS ubigeo_domicilio text;
+

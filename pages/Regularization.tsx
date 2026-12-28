@@ -13,12 +13,14 @@ import {
   RegularizacionWizardFieldItem,
   ToastMessage,
   User,
+  VacancyReservationDetail,
 } from '../types';
 import {
   broadcastExtendedScreenState,
   closeExtendedScreenWindow,
   dataUrlToBlob,
   DEFAULT_REGULARIZACION_CONFIG,
+  DISCAPACIDADES_OFICIALES,
   enhanceFingerprintForPrint,
   getOrCreatePcInstanceId,
   openExtendedScreenWindow,
@@ -34,8 +36,8 @@ import {
   printRegularizacionTicket80mm,
   RegularizacionPrintMode,
 } from '../lib/regularizationTicket';
-import { exportRegularizacionPlanillaPdf } from '../lib/regularizationPlanillaPdf';
 import { RegularizationAdminTools } from '../components/RegularizationAdminTools';
+import { RegularizationAdminDashboard } from '../components/RegularizationAdminDashboard';
 
 interface RegularizationProps {
   user: User;
@@ -98,6 +100,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const [allDniAdmissions, setAllDniAdmissions] = useState<Participant[]>([]);
   const [selectedParticipant, setSelectedParticipant] = useState<Participant | null>(null);
   const [pagoRecord, setPagoRecord] = useState<RegularizacionHabilitado | null>(null);
+  const [activeReserva, setActiveReserva] = useState<VacancyReservationDetail | null>(null);
   const [existingRegWarning, setExistingRegWarning] = useState<RegularizacionIngresante | null>(null);
   const [observacionAnulacion, setObservacionAnulacion] = useState('');
 
@@ -106,21 +109,40 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const [matchedModalityLabel, setMatchedModalityLabel] = useState<string | null>(null);
 
   // Datos personales editables (Paso 3 — Wizard)
+  const [isEditingDocument, setIsEditingDocument] = useState(false);
   const [personalForm, setPersonalForm] = useState({
+    tipo_documento: 'DNI',
+    CODPOSTULANTE: '',
     NOMBRE: '',
     fecha_nacimiento: '',
     sexo: '',
     telefono: '',
     email: '',
     direccion: '',
+    ubigeo_domicilio: '',
     ubigeo: '',
     colegio: '',
     promedio_colegio: '',
-    discapacidad: '',
+    discapacidad: 'Ninguna',
   });
+  const [domicilioUbigeoLabel, setDomicilioUbigeoLabel] = useState('');
+  const [domicilioDistritoQuery, setDomicilioDistritoQuery] = useState('');
+  const [domicilioDistritoResults, setDomicilioDistritoResults] = useState<any[]>([]);
   const [ubigeoLabel, setUbigeoLabel] = useState('');
   const [ubigeoQuery, setUbigeoQuery] = useState('');
   const [ubigeoResults, setUbigeoResults] = useState<any[]>([]);
+  const [resolvedSchoolInfo, setResolvedSchoolInfo] = useState<{
+    codigo_modular: string;
+    nombre_ie: string;
+    distrito?: string;
+    provincia?: string;
+    departamento?: string;
+    tipo_gestion?: string;
+  } | null>(null);
+  const [showSchoolSearch, setShowSchoolSearch] = useState(false);
+  const [schoolSearchQuery, setSchoolSearchQuery] = useState('');
+  const [schoolSearchResults, setSchoolSearchResults] = useState<any[]>([]);
+  const [searchingSchool, setSearchingSchool] = useState(false);
   const [wizardStepIndex, setWizardStepIndex] = useState(0);
   const [verifiedSteps, setVerifiedSteps] = useState<Record<string, boolean>>({});
   const [savingPersonal, setSavingPersonal] = useState(false);
@@ -137,14 +159,12 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const [finalizing, setFinalizing] = useState(false);
   const manualHuellaInputRef = useRef<HTMLInputElement>(null);
 
-  // --- Historial y Planilla Final ---
+  // --- Historial de Operador (Mis Regularizaciones) ---
   const [historyList, setHistoryList] = useState<RegularizacionIngresante[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
   const [historyDateFilter, setHistoryDateFilter] = useState(() => new Date().toISOString().slice(0, 10));
   const [historyShowAllDates, setHistoryShowAllDates] = useState(false);
-  const [historyStationFilter, setHistoryStationFilter] = useState('Todas');
-  const [exportingPdf, setExportingPdf] = useState(false);
 
   // ============================================================================
   // 1. INICIALIZACIÓN: CONFIG, ESTACIONES, IMPRESORAS, BIOMETRÍA
@@ -226,11 +246,25 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const fetchHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const { data, error } = await supabase
+      const myDni = String((user as any).dni || user.id || '').trim();
+      const myName = String(user.name || '').trim().replace(/"/g, '');
+      let query = supabase
         .from('regularizacion_ingresantes')
         .select('*')
         .order('created_at', { ascending: false })
         .limit(500);
+
+      if (!isAdmin) {
+        if (myDni && myName) {
+          query = query.or(`operador_dni.eq."${myDni}",operador_nombre.eq."${myName}"`);
+        } else if (myDni) {
+          query = query.eq('operador_dni', myDni);
+        } else if (myName) {
+          query = query.eq('operador_nombre', myName);
+        }
+      }
+
+      const { data, error } = await query;
       if (error) {
         if (error.code === 'PGRST205' || error.code === '42P01') setDbMissingBanner(true);
         return;
@@ -239,7 +273,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     } catch {} finally {
       setLoadingHistory(false);
     }
-  }, []);
+  }, [isAdmin, user]);
 
   useEffect(() => {
     fetchConfig();
@@ -366,7 +400,91 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   );
 
   // ============================================================================
-  // 2. CÁLCULO DE REINGRESOS Y CAMPOS DEL WIZARD
+  // 2. VALIDACIÓN DE PROCESO ACTIVO (HASTA 3 SEMESTRES) + RESERVA DE VACANTE
+  // ============================================================================
+  const activeProcessesList = useMemo(() => {
+    const arr = Array.isArray(config.parametros?.procesos_activos)
+      ? config.parametros.procesos_activos.filter(Boolean)
+      : [];
+    if (arr.length > 0) return arr.map((s) => s.trim().toUpperCase());
+    if (config.parametros?.proceso_activo?.trim()) {
+      return [config.parametros.proceso_activo.trim().toUpperCase()];
+    }
+    return [];
+  }, [config.parametros]);
+
+  const processValidation = useMemo(() => {
+    if (!selectedParticipant) {
+      return {
+        ok: true,
+        viaReserva: false,
+        hasActiveFilter: activeProcessesList.length > 0,
+        label: '',
+        detail: '',
+        procesoDisplay: '',
+        reservaAviso: null as string | null,
+      };
+    }
+
+    const partSem = String(selectedParticipant.SEMESTRE || selectedParticipant.ANIO || '').trim().toUpperCase();
+    const resStartSem = String(activeReserva?.starting_semester || '').trim().toUpperCase();
+    const resIngresoSem = String(activeReserva?.semestre_ingreso || partSem).trim().toUpperCase();
+    const resNum = activeReserva?.batch?.resolution_number || '';
+
+    if (activeProcessesList.length === 0) {
+      const viaRes = Boolean(activeReserva && resStartSem && resStartSem !== partSem);
+      const display = viaRes ? `${resStartSem} (RESERVA ${resIngresoSem})` : partSem;
+      return {
+        ok: true,
+        viaReserva: viaRes,
+        hasActiveFilter: false,
+        label: viaRes ? `RESERVA DE VACANTE (INICIA ${resStartSem})` : `PROCESO ${partSem}`,
+        detail: viaRes ? `Ingresó en ${resIngresoSem}${resNum ? ` • Res. ${resNum}` : ''}` : '',
+        procesoDisplay: display,
+        reservaAviso: viaRes
+          ? `RESERVA DE VACANTE: Ingresó en ${resIngresoSem} → Inicia estudios en ${resStartSem}${resNum ? ` (Res. ${resNum})` : ''}`
+          : null,
+      };
+    }
+
+    if (activeProcessesList.includes(partSem)) {
+      return {
+        ok: true,
+        viaReserva: false,
+        hasActiveFilter: true,
+        label: `APTO — PROCESO ACTIVO (${partSem})`,
+        detail: `Coincide con los procesos habilitados (${activeProcessesList.join(', ')}).`,
+        procesoDisplay: partSem,
+        reservaAviso: null,
+      };
+    }
+
+    if (activeReserva && !activeReserva.is_withdrawn && resStartSem && activeProcessesList.includes(resStartSem)) {
+      const display = `${resStartSem} (RESERVA ${resIngresoSem})`;
+      return {
+        ok: true,
+        viaReserva: true,
+        hasActiveFilter: true,
+        label: `APTO POR RESERVA DE VACANTE (${display})`,
+        detail: `Ingresante ${resIngresoSem} con inicio autorizado en ${resStartSem}${resNum ? ` • Res. ${resNum}` : ''}.`,
+        procesoDisplay: display,
+        reservaAviso: `HABILITADO POR RESERVA DE VACANTE: Ingresó en ${resIngresoSem} → Inicia en ${resStartSem}${resNum ? ` (Res. ${resNum})` : ''}`,
+      };
+    }
+
+    return {
+      ok: false,
+      viaReserva: false,
+      hasActiveFilter: true,
+      label: `FUERA DE PROCESO ACTIVO (${partSem || 'SIN SEMESTRE'})`,
+      detail: `Los procesos activos son ${activeProcessesList.join(', ')} y este DNI no registra Reserva de Vacante con inicio en dichos semestres.`,
+      procesoDisplay: partSem,
+      reservaAviso: null,
+    };
+  }, [selectedParticipant, activeProcessesList, activeReserva]);
+
+  // ============================================================================
+  // 2B. CÁLCULO DE REINGRESOS Y CAMPOS DEL WIZARD
   // ============================================================================
   const { ingresosPrevios, numeroIngreso, anulaIngresosPrevios, avisoIngresosPrevios } = useMemo(() => {
     if (!selectedParticipant || allDniAdmissions.length <= 1) {
@@ -404,28 +522,45 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
 
   const wizardFields: RegularizacionWizardFieldItem[] = useMemo(() => {
     if (!selectedParticipant) return [];
+    const paddedBirthUbigeo = personalForm.ubigeo ? personalForm.ubigeo.trim().padStart(6, '0') : '';
+    const paddedDomUbigeo = personalForm.ubigeo_domicilio
+      ? personalForm.ubigeo_domicilio.trim().padStart(6, '0')
+      : '';
+    const schoolDisplayName = resolvedSchoolInfo
+      ? resolvedSchoolInfo.nombre_ie
+      : personalForm.colegio || '—';
+    const schoolLocationLine = resolvedSchoolInfo
+      ? [
+          resolvedSchoolInfo.departamento,
+          resolvedSchoolInfo.provincia,
+          resolvedSchoolInfo.distrito,
+        ]
+          .filter(Boolean)
+          .join(' / ')
+      : '';
+
     return [
+      {
+        key: 'DOCUMENTO',
+        label: `Documento de Identidad (${personalForm.tipo_documento || 'DNI'})`,
+        value: `${personalForm.tipo_documento || 'DNI'}: ${personalForm.CODPOSTULANTE || selectedParticipant.CODPOSTULANTE || '—'}`,
+        sublabel: 'Verifique tipo de documento (DNI / CE / Pasaporte) y número exacto',
+        editable: true,
+        verified: Boolean(verifiedSteps['DOCUMENTO']),
+      },
       {
         key: 'NOMBRE',
         label: 'Apellidos y Nombres',
         value: personalForm.NOMBRE || '—',
-        sublabel: 'Verifique ortografía exacta, tildes y orden de apellidos según DNI',
+        sublabel: 'Verifique ortografía exacta, tildes y orden de apellidos según documento',
         editable: true,
         verified: Boolean(verifiedSteps['NOMBRE']),
       },
       {
-        key: 'CODPOSTULANTE',
-        label: 'Documento de Identidad (DNI)',
-        value: selectedParticipant.CODPOSTULANTE || '—',
-        sublabel: 'Dato oficial del concurso de admisión (solo verificación)',
-        editable: false,
-        verified: Boolean(verifiedSteps['CODPOSTULANTE']),
-      },
-      {
         key: 'ACADEMICO',
-        label: 'Carrera, Modalidad y Proceso',
+        label: 'Carrera, Área, Modalidad y Proceso',
         value: selectedParticipant.CARRERA || '—',
-        sublabel: `${selectedParticipant.MODALIDAD || ''} • Semestre ${selectedParticipant.SEMESTRE || selectedParticipant.ANIO || ''} • Puesto ${selectedParticipant.OMERITO || '-'} • Nota ${selectedParticipant.NOTA || '-'}`,
+        sublabel: `${selectedParticipantArea ? `ÁREA ${selectedParticipantArea} • ` : ''}${selectedParticipant.MODALIDAD || ''} • Proceso ${processValidation.procesoDisplay || selectedParticipant.SEMESTRE || selectedParticipant.ANIO || ''} • Puesto ${selectedParticipant.OMERITO || '-'} • Nota ${selectedParticipant.NOTA || '-'}`,
         editable: false,
         verified: Boolean(verifiedSteps['ACADEMICO']),
       },
@@ -433,7 +568,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         key: 'NACIMIENTO_SEXO',
         label: 'Fecha de Nacimiento y Sexo',
         value: `${personalForm.fecha_nacimiento || 'SIN FECHA'}  •  ${personalForm.sexo || 'SIN SEXO'}`,
-        sublabel: 'Confirme fecha exacta (AAAA-MM-DD) y sexo según DNI',
+        sublabel: 'Confirme fecha exacta (AAAA-MM-DD) y sexo según documento',
         editable: true,
         verified: Boolean(verifiedSteps['NACIMIENTO_SEXO']),
       },
@@ -455,30 +590,45 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       },
       {
         key: 'DIRECCION',
-        label: 'Dirección Actual',
+        label: 'Dirección y Distrito de Domicilio',
         value: personalForm.direccion || '—',
-        sublabel: 'Domicilio actual de residencia',
+        sublabel: domicilioUbigeoLabel
+          ? `${domicilioUbigeoLabel}${paddedDomUbigeo ? ` • Ubigeo: ${paddedDomUbigeo}` : ''}`
+          : paddedDomUbigeo
+            ? `Ubigeo Domicilio: ${paddedDomUbigeo}`
+            : 'Domicilio actual de residencia y distrito',
         editable: true,
         verified: Boolean(verifiedSteps['DIRECCION']),
       },
       {
         key: 'UBIGEO',
-        label: 'Ubigeo / Procedencia',
-        value: ubigeoLabel || personalForm.ubigeo || '—',
-        sublabel: personalForm.ubigeo ? `Código Ubigeo: ${personalForm.ubigeo}` : 'Distrito / Provincia / Departamento',
+        label: 'Lugar de Nacimiento (Ubigeo)',
+        value: ubigeoLabel || (paddedBirthUbigeo ? `UBIGEO ${paddedBirthUbigeo}` : '—'),
+        sublabel: paddedBirthUbigeo
+          ? `Ubigeo: ${paddedBirthUbigeo}`
+          : 'Departamento / Provincia / Distrito de nacimiento',
         editable: true,
         verified: Boolean(verifiedSteps['UBIGEO']),
       },
       {
         key: 'COLEGIO_DISCAP',
         label: 'Colegio, Promedio y Discapacidad',
-        value: personalForm.colegio || '—',
-        sublabel: `Promedio Escolar: ${personalForm.promedio_colegio || '—'}  •  Discapacidad: ${personalForm.discapacidad || 'Ninguna'}`,
+        value: schoolDisplayName,
+        sublabel: `${schoolLocationLine ? `${schoolLocationLine} • ` : ''}${resolvedSchoolInfo?.codigo_modular ? `Cód. Modular: ${resolvedSchoolInfo.codigo_modular} • ` : ''}Promedio: ${personalForm.promedio_colegio || '—'} • Discapacidad: ${personalForm.discapacidad || 'Ninguna'}`,
         editable: true,
         verified: Boolean(verifiedSteps['COLEGIO_DISCAP']),
       },
     ];
-  }, [selectedParticipant, personalForm, ubigeoLabel, verifiedSteps]);
+  }, [
+    selectedParticipant,
+    selectedParticipantArea,
+    processValidation.procesoDisplay,
+    personalForm,
+    domicilioUbigeoLabel,
+    ubigeoLabel,
+    resolvedSchoolInfo,
+    verifiedSteps,
+  ]);
 
   // Construir estado sincronizado para Pantalla 2 (Ingresante)
   const currentScreenState: RegularizacionScreenState = useMemo(() => {
@@ -494,11 +644,11 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       updatedAt: Date.now(),
       ingresante: selectedParticipant
         ? {
-            dni: selectedParticipant.CODPOSTULANTE,
+            dni: personalForm.CODPOSTULANTE || selectedParticipant.CODPOSTULANTE,
             nombres: personalForm.NOMBRE || selectedParticipant.NOMBRE,
             carrera: selectedParticipant.CARRERA,
             modalidad: selectedParticipant.MODALIDAD,
-            semestre: selectedParticipant.SEMESTRE,
+            semestre: processValidation.procesoDisplay || selectedParticipant.SEMESTRE,
             anio: selectedParticipant.ANIO,
             nota: selectedParticipant.NOTA,
             omerito: selectedParticipant.OMERITO,
@@ -511,6 +661,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       avisoIngresosPrevios,
       pagoVerificado: pagoRecord ? pagoRecord.habilitado : false,
       reciboPago: pagoRecord?.recibo_pago || null,
+      reservaVacanteAviso: processValidation.reservaAviso,
       documentos,
       wizardStepIndex,
       wizardFields,
@@ -525,6 +676,9 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     phase,
     selectedParticipant,
     personalForm.NOMBRE,
+    personalForm.CODPOSTULANTE,
+    processValidation.procesoDisplay,
+    processValidation.reservaAviso,
     numeroIngreso,
     anulaIngresosPrevios,
     ingresosPrevios,
@@ -545,31 +699,50 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     broadcastExtendedScreenState(currentScreenState);
   }, [currentScreenState]);
 
-  // Resolver etiqueta de Ubigeo cuando cambia `personalForm.ubigeo`
-  useEffect(() => {
-    const code = (personalForm.ubigeo || '').trim();
-    if (code.length < 6) {
-      setUbigeoLabel('');
-      return;
-    }
-    let active = true;
-    supabase
+  // Helper: resolver cualquier código de ubigeo (con o sin cero inicial) contra tabla `ubigeos`
+  const resolveUbigeoCode = useCallback(async (rawCode?: string | null): Promise<string> => {
+    const clean = String(rawCode || '').replace(/\D/g, '').trim();
+    if (clean.length < 5) return '';
+    const padded6 = clean.padStart(6, '0');
+    const unpadded = clean.replace(/^0+/, '');
+    const { data } = await supabase
       .from('ubigeos')
-      .select('ubigeo_inei, ubigeo_reniec, departamento, provincia, distrito')
-      .or(`ubigeo_inei.eq.${code},ubigeo_reniec.eq.${code}`)
-      .limit(1)
-      .then(({ data }) => {
-        if (active && data && data[0]) {
-          const u: any = data[0];
-          setUbigeoLabel(`${u.distrito || ''} / ${u.provincia || ''} / ${u.departamento || ''}`.trim());
-        }
-      });
+      .select('ubigeo, departamento, provincia, distrito')
+      .or(`ubigeo.eq.${padded6},ubigeo.eq.${unpadded}`)
+      .limit(1);
+    if (data && data[0]) {
+      const u: any = data[0];
+      return [u.departamento, u.provincia, u.distrito]
+        .filter(Boolean)
+        .map((s) => String(s).trim().toUpperCase())
+        .join(' / ');
+    }
+    return '';
+  }, []);
+
+  // Resolver etiqueta de Ubigeo de NACIMIENTO cuando cambia `personalForm.ubigeo`
+  useEffect(() => {
+    let active = true;
+    resolveUbigeoCode(personalForm.ubigeo).then((label) => {
+      if (active) setUbigeoLabel(label);
+    });
     return () => {
       active = false;
     };
-  }, [personalForm.ubigeo]);
+  }, [personalForm.ubigeo, resolveUbigeoCode]);
 
-  // Buscador de Ubigeos
+  // Resolver etiqueta de Ubigeo de DOMICILIO cuando cambia `personalForm.ubigeo_domicilio`
+  useEffect(() => {
+    let active = true;
+    resolveUbigeoCode(personalForm.ubigeo_domicilio).then((label) => {
+      if (active) setDomicilioUbigeoLabel(label);
+    });
+    return () => {
+      active = false;
+    };
+  }, [personalForm.ubigeo_domicilio, resolveUbigeoCode]);
+
+  // Buscador rápido por DISTRITO para Nacimiento (`ubigeos`)
   useEffect(() => {
     const q = ubigeoQuery.trim();
     if (q.length < 2) {
@@ -579,13 +752,94 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     const t = setTimeout(async () => {
       const { data } = await supabase
         .from('ubigeos')
-        .select('ubigeo_inei, ubigeo_reniec, departamento, provincia, distrito')
-        .or(`distrito.ilike.%${q}%,provincia.ilike.%${q}%,ubigeo_inei.ilike.%${q}%,ubigeo_reniec.ilike.%${q}%`)
-        .limit(8);
+        .select('ubigeo, departamento, provincia, distrito')
+        .or(`distrito.ilike.%${q}%,provincia.ilike.%${q}%,departamento.ilike.%${q}%,ubigeo.ilike.%${q}%`)
+        .order('distrito', { ascending: true })
+        .limit(12);
       setUbigeoResults(data || []);
-    }, 250);
+    }, 220);
     return () => clearTimeout(t);
   }, [ubigeoQuery]);
+
+  // Buscador rápido por DISTRITO para Domicilio (`ubigeos`)
+  useEffect(() => {
+    const q = domicilioDistritoQuery.trim();
+    if (q.length < 2) {
+      setDomicilioDistritoResults([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      const { data } = await supabase
+        .from('ubigeos')
+        .select('ubigeo, departamento, provincia, distrito')
+        .or(`distrito.ilike.%${q}%,provincia.ilike.%${q}%,departamento.ilike.%${q}%,ubigeo.ilike.%${q}%`)
+        .order('distrito', { ascending: true })
+        .limit(12);
+      setDomicilioDistritoResults(data || []);
+    }, 220);
+    return () => clearTimeout(t);
+  }, [domicilioDistritoQuery]);
+
+  // Auto-resolver nombre oficial del colegio desde `colegios` cuando `personalForm.colegio` es un código modular
+  useEffect(() => {
+    const raw = (personalForm.colegio || '').trim();
+    if (!raw) {
+      setResolvedSchoolInfo(null);
+      return;
+    }
+    let active = true;
+    const isCode = /^\d{5,8}$/.test(raw);
+    if (isCode) {
+      const unpadded = raw.replace(/^0+/, '');
+      const padded7 = raw.padStart(7, '0');
+      supabase
+        .from('colegios')
+        .select('codigo_modular, nombre_ie, distrito, provincia, departamento, tipo_gestion')
+        .or(`codigo_modular.eq.${raw},codigo_modular.eq.${unpadded},codigo_modular.eq.${padded7}`)
+        .limit(1)
+        .then(({ data }) => {
+          if (active) {
+            if (data && data[0]) {
+              setResolvedSchoolInfo(data[0] as any);
+            } else {
+              setResolvedSchoolInfo(null);
+            }
+          }
+        });
+    } else {
+      // Si ya viene guardado como nombre de colegio, mantenerlo si coincide con el resuelto o limpiar código
+      setResolvedSchoolInfo((prev) => (prev && prev.nombre_ie === raw ? prev : null));
+    }
+    return () => {
+      active = false;
+    };
+  }, [personalForm.colegio]);
+
+  // Buscador de Colegios con lupa (`colegios`) por nombre o código modular
+  useEffect(() => {
+    const q = schoolSearchQuery.trim();
+    if (!showSchoolSearch || q.length < 2) {
+      setSchoolSearchResults([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      setSearchingSchool(true);
+      try {
+        const pattern = q.replace(/\s+/g, '%');
+        const unpadded = q.replace(/^0+/, '');
+        const { data } = await supabase
+          .from('colegios')
+          .select('id, codigo_modular, nombre_ie, nivel_modalidad, tipo_gestion, distrito, provincia, departamento')
+          .or(`nombre_ie.ilike.%${pattern}%,codigo_modular.ilike.%${q}%,codigo_modular.eq.${unpadded || q}`)
+          .order('nombre_ie', { ascending: true })
+          .limit(12);
+        setSchoolSearchResults(data || []);
+      } finally {
+        setSearchingSchool(false);
+      }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [schoolSearchQuery, showSchoolSearch]);
 
   // ============================================================================
   // 3. SELECCIÓN DE ESTACIÓN Y BLOQUEO ANTI-COLISIÓN
@@ -700,8 +954,8 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     try {
       const dni = (participant.CODPOSTULANTE || '').trim();
 
-      // 1. Traer TODOS los ingresos históricos de ese DNI en `participantes`
-      const [allAdmRes, habRes, prevRegRes] = await Promise.all([
+      // 1. Traer TODOS los ingresos históricos, pago, reserva de vacante y datos complementarios de postulaciones
+      const [allAdmRes, habRes, prevRegRes, reservaRes, postulacionRes] = await Promise.all([
         supabase.from('participantes').select('*').eq('CODPOSTULANTE', dni),
         supabase.from('regularizacion_habilitados').select('*').eq('dni', dni).order('created_at', { ascending: false }).limit(1),
         supabase
@@ -710,6 +964,16 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           .eq('dni', dni)
           .eq('estado', 'Completado')
           .order('created_at', { ascending: false })
+          .limit(1),
+        supabase
+          .from('reserva_vacantes_detalles')
+          .select('*, batch:reserva_vacantes_bloques(*)')
+          .eq('student_code', dni),
+        supabase
+          .from('postulaciones')
+          .select('tipo_documento, ubigeo_domicilio, ubigeo_nacimiento, colegio_codigo, colegio_nombre, direccion')
+          .eq('dni', dni)
+          .order('id', { ascending: false })
           .limit(1),
       ]);
 
@@ -729,23 +993,56 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         prevRegRes.data && prevRegRes.data[0] ? (prevRegRes.data[0] as RegularizacionIngresante) : null;
       setExistingRegWarning(prevReg);
 
-      // Inicializar datos personales editables
+      // Reserva de vacante activa (priorizar la que coincide con procesos activos y no retirada)
+      const reservas = ((reservaRes.data || []) as VacancyReservationDetail[]).filter((r) => !r.is_withdrawn);
+      const matchedReserva =
+        reservas.find((r) =>
+          activeProcessesList.includes(String(r.starting_semester || '').trim().toUpperCase())
+        ) ||
+        reservas[0] ||
+        null;
+      setActiveReserva(matchedReserva);
+
+      const postulacionExtra: any = postulacionRes.data && postulacionRes.data[0] ? postulacionRes.data[0] : null;
+
+      // Inicializar datos personales editables (precargando tipo_documento y ubigeo_domicilio desde participantes o postulaciones)
+      const initTipoDoc =
+        String((activeAdm as any).tipo_documento || postulacionExtra?.tipo_documento || 'DNI').trim().toUpperCase();
+      const initUbigeoDom = String(
+        (activeAdm as any).ubigeo_domicilio || postulacionExtra?.ubigeo_domicilio || ''
+      ).trim();
+      const initUbigeoNac = String(activeAdm.ubigeo || postulacionExtra?.ubigeo_nacimiento || '').trim();
+      const initColegio = String(activeAdm.colegio || postulacionExtra?.colegio_codigo || '').trim();
+      const initDiscap = String(activeAdm.discapacidad || '').trim() || 'Ninguna';
+
+      setIsEditingDocument(false);
+      setShowSchoolSearch(false);
+      setSchoolSearchQuery('');
+      setSchoolSearchResults([]);
+      setDomicilioDistritoQuery('');
+      setDomicilioDistritoResults([]);
+      setUbigeoQuery('');
+      setUbigeoResults([]);
+
       setPersonalForm({
+        tipo_documento: ['DNI', 'CE', 'PASAPORTE'].includes(initTipoDoc) ? initTipoDoc : 'DNI',
+        CODPOSTULANTE: activeAdm.CODPOSTULANTE || '',
         NOMBRE: activeAdm.NOMBRE || '',
         fecha_nacimiento: activeAdm.fecha_nacimiento || '',
         sexo: activeAdm.sexo || '',
         telefono: activeAdm.telefono || '',
         email: activeAdm.email || '',
-        direccion: activeAdm.direccion || '',
-        ubigeo: activeAdm.ubigeo || '',
-        colegio: activeAdm.colegio || '',
+        direccion: activeAdm.direccion || postulacionExtra?.direccion || '',
+        ubigeo_domicilio: initUbigeoDom,
+        ubigeo: initUbigeoNac,
+        colegio: initColegio,
         promedio_colegio: activeAdm.promedio_colegio || '',
-        discapacidad: activeAdm.discapacidad || '',
+        discapacidad: initDiscap,
       });
 
-      // Resolver checklist de requisitos según su modalidad
-      const { items, matchedModality } = resolveRequirementsForModality(config, activeAdm.MODALIDAD);
-      setMatchedModalityLabel(matchedModality);
+      // Resolver checklist de requisitos según familia de modalidad
+      const { items, matchedModality, detectedFamily } = resolveRequirementsForModality(config, activeAdm.MODALIDAD);
+      setMatchedModalityLabel(matchedModality || `${detectedFamily} (usando base)`);
       setDocumentos(items.map((r) => ({ ...r, entregado: false })));
 
       // Reset estados del flujo
@@ -850,22 +1147,26 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const canStartRegularization = useMemo(() => {
     if (!selectedParticipant) return false;
     const paymentOk = !config.parametros.exigir_padron_pagos || Boolean(pagoRecord?.habilitado) || isAdmin;
+    const processOk = !config.parametros.exigir_proceso_activo || processValidation.ok || isAdmin;
     const mandatoryPending = documentos.some((d) => d.obligatorio && !d.entregado);
     const docsOk = !config.parametros.exigir_todos_requisitos || !mandatoryPending;
-    return paymentOk && docsOk;
-  }, [selectedParticipant, config.parametros, pagoRecord, isAdmin, documentos]);
+    return paymentOk && processOk && docsOk;
+  }, [selectedParticipant, config.parametros, pagoRecord, processValidation.ok, isAdmin, documentos]);
 
   const handleSavePersonalAndContinue = async () => {
     if (!selectedParticipant) return;
     setSavingPersonal(true);
     try {
       const editableKeys = [
+        'CODPOSTULANTE',
+        'tipo_documento',
         'NOMBRE',
         'fecha_nacimiento',
         'sexo',
         'telefono',
         'email',
         'direccion',
+        'ubigeo_domicilio',
         'ubigeo',
         'colegio',
         'promedio_colegio',
@@ -891,15 +1192,34 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           .from('participantes')
           .update(updatePayload)
           .eq('id', selectedParticipant.id);
-        if (error) throw error;
+
+        if (error) {
+          // Si las columnas opcionales tipo_documento / ubigeo_domicilio aún no existen en participantes, reintentar sin ellas
+          if (error.code === '42703' || error.code === 'PGRST204') {
+            const fallbackPayload = { ...updatePayload };
+            delete fallbackPayload.tipo_documento;
+            delete fallbackPayload.ubigeo_domicilio;
+            if (Object.keys(fallbackPayload).length > 0) {
+              const { error: retryErr } = await supabase
+                .from('participantes')
+                .update(fallbackPayload)
+                .eq('id', selectedParticipant.id);
+              if (retryErr) throw retryErr;
+            }
+          } else {
+            throw error;
+          }
+        }
         setSelectedParticipant((prev) => (prev ? { ...prev, ...updatePayload } : prev));
-        notify(`Se actualizaron ${Object.keys(updatePayload).length} datos personales en participantes.`, 'success');
+        notify(`Se actualizaron ${Object.keys(updatePayload).length} datos personales.`, 'success');
       }
+
+      const effectiveDocNum = (personalForm.CODPOSTULANTE || selectedParticipant.CODPOSTULANTE).trim();
 
       // Crear o actualizar registro borrador en regularizacion_ingresantes
       const regPayload = {
         participante_id: selectedParticipant.id,
-        dni: selectedParticipant.CODPOSTULANTE,
+        dni: effectiveDocNum,
         nombres_apellidos: (personalForm.NOMBRE || selectedParticipant.NOMBRE).toUpperCase(),
         carrera: selectedParticipant.CARRERA,
         modalidad: selectedParticipant.MODALIDAD,
@@ -910,6 +1230,20 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           despues: diffDespues,
           campos_modificados: Object.keys(updatePayload),
           area: selectedParticipantArea,
+          tipo_documento: personalForm.tipo_documento,
+          ubigeo_domicilio: personalForm.ubigeo_domicilio || null,
+          ubigeo_domicilio_texto: domicilioUbigeoLabel || null,
+          ubigeo_nacimiento_texto: ubigeoLabel || null,
+          colegio_nombre: resolvedSchoolInfo?.nombre_ie || personalForm.colegio || null,
+          colegio_codigo_modular: resolvedSchoolInfo?.codigo_modular || personalForm.colegio || null,
+          proceso_display: processValidation.procesoDisplay || selectedParticipant.SEMESTRE || null,
+          reserva_vacante: processValidation.viaReserva
+            ? {
+                semestre_ingreso: activeReserva?.semestre_ingreso || selectedParticipant.SEMESTRE,
+                semestre_inicio: activeReserva?.starting_semester,
+                resolucion: activeReserva?.batch?.resolution_number || null,
+              }
+            : null,
         },
         documentos_entregados: documentos,
         ingresos_previos: ingresosPrevios,
@@ -957,13 +1291,15 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         {
           stationId: stationId || 'MESA-01',
           operadorNombre: user.name,
-          dni: selectedParticipant.CODPOSTULANTE,
+          dni: personalForm.CODPOSTULANTE || selectedParticipant.CODPOSTULANTE,
+          tipoDocumento: personalForm.tipo_documento || 'DNI',
           nombresApellidos: personalForm.NOMBRE || selectedParticipant.NOMBRE,
           carrera: selectedParticipant.CARRERA,
           area: selectedParticipantArea,
           modalidad: selectedParticipant.MODALIDAD,
           semestre: selectedParticipant.SEMESTRE,
           anio: selectedParticipant.ANIO,
+          procesoDisplay: processValidation.procesoDisplay || selectedParticipant.SEMESTRE || selectedParticipant.ANIO,
           nota: selectedParticipant.NOTA,
           omerito: selectedParticipant.OMERITO,
           filial: selectedParticipant.FILIAL,
@@ -1086,11 +1422,11 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       const queuePayload = {
         station_id: stationId,
         regularizacion_id: activeRegId,
-        dni: selectedParticipant.CODPOSTULANTE,
+        dni: personalForm.CODPOSTULANTE || selectedParticipant.CODPOSTULANTE,
         nombres_apellidos: (personalForm.NOMBRE || selectedParticipant.NOMBRE).toUpperCase(),
         carrera: selectedParticipant.CARRERA,
         modalidad: selectedParticipant.MODALIDAD,
-        semestre: selectedParticipant.SEMESTRE || selectedParticipant.ANIO,
+        semestre: processValidation.procesoDisplay || selectedParticipant.SEMESTRE || selectedParticipant.ANIO,
         documentos_resumen: docsResumen || 'Documentos verificados en ventanilla',
         aviso_ingresos_previos: avisoIngresosPrevios,
         status: 'pendiente',
@@ -1252,16 +1588,22 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   };
 
   // ============================================================================
-  // 7. HISTORIAL Y PLANILLA CONSOLIDADA
+  // 7. HISTORIAL DEL OPERADOR (MIS REGULARIZACIONES)
   // ============================================================================
   const filteredHistory = useMemo(() => {
+    const myDni = String((user as any).dni || user.id || '').trim();
+    const myName = String(user.name || '').trim().toLowerCase();
+
     return historyList.filter((rec) => {
+      if (!isAdmin) {
+        const recDni = String(rec.operador_dni || '').trim();
+        const recName = String(rec.operador_nombre || '').trim().toLowerCase();
+        const isMine = (myDni && recDni === myDni) || (myName && recName === myName);
+        if (!isMine) return false;
+      }
       if (!historyShowAllDates && historyDateFilter) {
         const recDate = (rec.created_at || '').slice(0, 10);
         if (recDate !== historyDateFilter) return false;
-      }
-      if (historyStationFilter !== 'Todas' && rec.station_id !== historyStationFilter) {
-        return false;
       }
       if (historySearch.trim()) {
         const q = historySearch.trim().toLowerCase();
@@ -1274,27 +1616,36 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       }
       return true;
     });
-  }, [historyList, historyShowAllDates, historyDateFilter, historyStationFilter, historySearch]);
+  }, [historyList, isAdmin, user, historyShowAllDates, historyDateFilter, historySearch]);
 
-  const handleExportPlanillaPdf = async () => {
-    if (filteredHistory.length === 0) {
-      notify('No hay registros filtrados para imprimir en la planilla.', 'warning');
-      return;
-    }
-    setExportingPdf(true);
-    try {
-      await exportRegularizacionPlanillaPdf(filteredHistory, {
-        fechaFiltro: historyShowAllDates ? 'Todas las fechas' : historyDateFilter,
-        stationFiltro: historyStationFilter,
-        operadorNombre: user.name,
-      });
-      notify('Planilla Consolidada PDF generada con firmas y huellas.', 'success');
-    } catch (err: any) {
-      notify(`Error generando Planilla PDF: ${err?.message}`, 'error');
-    } finally {
-      setExportingPdf(false);
-    }
-  };
+  const handleReprintFromRecord = useCallback(
+    (rec: RegularizacionIngresante, mode: 'both' | 'caratula') => {
+      printRegularizacionTicket80mm(
+        {
+          stationId: rec.station_id || stationId || 'MESA-01',
+          operadorNombre: rec.operador_nombre || user.name,
+          dni: rec.dni,
+          nombresApellidos: rec.nombres_apellidos,
+          carrera: rec.carrera || '',
+          area: rec.datos_actualizados?.area || resolveCareerArea(rec.carrera, null),
+          modalidad: rec.modalidad || '',
+          semestre: rec.semestre || '',
+          anio: rec.anio || '',
+          procesoDisplay: rec.datos_actualizados?.proceso_display || rec.semestre || '',
+          tipoDocumento: rec.datos_actualizados?.tipo_documento || 'DNI',
+          numeroIngreso: rec.numero_ingreso || 1,
+          anulaIngresosPrevios: Boolean(rec.anula_ingresos_previos),
+          ingresosPrevios: rec.ingresos_previos || [],
+          documentos: rec.documentos_entregados || [],
+          textoConformidad: config.parametros.texto_conformidad_ticket,
+          codigoControl: rec.id.slice(0, 8).toUpperCase(),
+        },
+        selectedPrinter || undefined,
+        mode
+      );
+    },
+    [stationId, user.name, resolveCareerArea, config.parametros.texto_conformidad_ticket, selectedPrinter]
+  );
 
   const stationOptions = useMemo(() => {
     const count = Math.max(1, Math.min(30, config.parametros?.cantidad_mesas || 12));
@@ -1461,7 +1812,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           type="button"
           onClick={() => {
             setActiveTab('historial');
-            fetchHistory();
+            if (!isAdmin) fetchHistory();
           }}
           className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
             activeTab === 'historial'
@@ -1469,8 +1820,12 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
               : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
           }`}
         >
-          <span className="material-symbols-outlined text-[17px]">assignment</span>
-          Historial y Planilla Final ({historyList.length})
+          <span className="material-symbols-outlined text-[17px]">
+            {isAdmin ? 'analytics' : 'assignment_ind'}
+          </span>
+          {isAdmin
+            ? 'Avance y Planilla Oficial (Admin)'
+            : `Mis Regularizaciones (${historyList.length})`}
         </button>
 
         {isAdmin && (
@@ -1693,6 +2048,42 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                       </button>
                     </div>
                   </div>
+
+                  {/* Alerta de Proceso Activo / Reserva de Vacante */}
+                  {(processValidation.hasActiveFilter || processValidation.viaReserva) && (
+                    <div
+                      className={`p-4 rounded-2xl border-2 flex flex-wrap items-center justify-between gap-3 ${
+                        processValidation.viaReserva
+                          ? 'bg-sky-50 border-sky-400 text-sky-950'
+                          : processValidation.ok
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                            : config.parametros.exigir_proceso_activo
+                              ? 'bg-rose-50 border-rose-400 text-rose-900'
+                              : 'bg-amber-50 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="material-symbols-outlined text-3xl">
+                          {processValidation.viaReserva
+                            ? 'event_available'
+                            : processValidation.ok
+                              ? 'verified'
+                              : 'event_busy'}
+                        </span>
+                        <div>
+                          <p className="text-xs font-black uppercase tracking-wider">
+                            {processValidation.label}
+                          </p>
+                          <p className="text-xs font-bold opacity-85">{processValidation.detail}</p>
+                        </div>
+                      </div>
+                      {processValidation.viaReserva && (
+                        <span className="px-3 py-1 rounded-xl bg-sky-600 text-white text-[11px] font-black uppercase">
+                          Ticket: {processValidation.procesoDisplay}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Alerta de Verificación de Pago */}
                   <div
@@ -1926,6 +2317,75 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                       </div>
 
                       {/* Controles específicos por campo */}
+                      {activeField.key === 'DOCUMENTO' && (
+                        <div className="space-y-4">
+                          <div className="p-5 rounded-2xl bg-slate-50 border-2 border-slate-200 space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-black uppercase text-slate-500">
+                                  Tipo y Número de Documento de Identidad
+                                </p>
+                                <p className="text-[11px] text-slate-400 font-medium">
+                                  Bloqueado por seguridad para evitar borrar dígitos por error. Use el lápiz solo si el ingresante usa C.E. / Pasaporte o requiere corrección.
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingDocument((prev) => !prev)}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 border transition-colors ${
+                                  isEditingDocument
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-white border-slate-300 text-slate-700 hover:border-[#7B1523] hover:text-[#7B1523]'
+                                }`}
+                                title="Activar o bloquear edición de documento"
+                              >
+                                <span className="material-symbols-outlined text-[16px]">
+                                  {isEditingDocument ? 'lock_open' : 'edit'}
+                                </span>
+                                {isEditingDocument ? 'Bloquear Edición' : 'Editar Documento'}
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
+                                  Tipo de Documento
+                                </label>
+                                <select
+                                  value={personalForm.tipo_documento}
+                                  disabled={!isEditingDocument}
+                                  onChange={(e) =>
+                                    setPersonalForm((prev) => ({ ...prev, tipo_documento: e.target.value }))
+                                  }
+                                  className="w-full h-12 px-3 rounded-xl border-2 border-slate-300 bg-white font-black text-sm disabled:bg-slate-100 disabled:text-slate-600 outline-none focus:border-[#7B1523]"
+                                >
+                                  <option value="DNI">DNI</option>
+                                  <option value="CE">Carnet de Extranjería (CE)</option>
+                                  <option value="PASAPORTE">Pasaporte</option>
+                                </select>
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
+                                  Número de Documento
+                                </label>
+                                <input
+                                  type="text"
+                                  value={personalForm.CODPOSTULANTE}
+                                  disabled={!isEditingDocument}
+                                  onChange={(e) =>
+                                    setPersonalForm((prev) => ({
+                                      ...prev,
+                                      CODPOSTULANTE: e.target.value.toUpperCase().trim(),
+                                    }))
+                                  }
+                                  className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 bg-white font-mono font-black text-xl tracking-wider disabled:bg-slate-100 disabled:text-slate-700 outline-none focus:border-[#7B1523]"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {activeField.key === 'NOMBRE' && (
                         <div className="space-y-2">
                           <label className="text-xs font-black uppercase text-slate-500">
@@ -1942,21 +2402,16 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                         </div>
                       )}
 
-                      {activeField.key === 'CODPOSTULANTE' && (
-                        <div className="p-5 rounded-2xl bg-slate-100 border border-slate-200">
-                          <p className="text-xs font-black uppercase text-slate-500">DNI / Código Postulante</p>
-                          <p className="text-3xl font-mono font-black text-slate-900 mt-1">
-                            {selectedParticipant.CODPOSTULANTE}
-                          </p>
-                          <p className="text-xs text-slate-500 mt-2 font-medium">
-                            Este campo es identificador oficial del examen y no es editable aquí.
-                          </p>
-                        </div>
-                      )}
-
                       {activeField.key === 'ACADEMICO' && (
                         <div className="p-5 rounded-2xl bg-slate-100 border border-slate-200 space-y-2">
-                          <p className="text-xs font-black uppercase text-slate-500">Carrera Profesional</p>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-black uppercase text-slate-500">Carrera Profesional</p>
+                            {selectedParticipantArea && (
+                              <span className="px-2.5 py-0.5 rounded-lg bg-slate-900 text-amber-300 text-xs font-black uppercase">
+                                ÁREA {selectedParticipantArea}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xl font-black text-[#7B1523] uppercase">{selectedParticipant.CARRERA}</p>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 text-xs font-bold">
                             <div>
@@ -1964,8 +2419,8 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                               {selectedParticipant.MODALIDAD}
                             </div>
                             <div>
-                              <span className="text-slate-400 block text-[10px]">SEMESTRE</span>
-                              {selectedParticipant.SEMESTRE || selectedParticipant.ANIO}
+                              <span className="text-slate-400 block text-[10px]">PROCESO</span>
+                              {processValidation.procesoDisplay || selectedParticipant.SEMESTRE || selectedParticipant.ANIO}
                             </div>
                             <div>
                               <span className="text-slate-400 block text-[10px]">ORDEN MÉRITO</span>
@@ -2042,127 +2497,301 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                       )}
 
                       {activeField.key === 'DIRECCION' && (
-                        <div>
-                          <label className="text-xs font-black uppercase text-slate-500 block mb-1">
-                            Dirección Actual
-                          </label>
-                          <input
-                            type="text"
-                            value={personalForm.direccion}
-                            onChange={(e) =>
-                              setPersonalForm((prev) => ({ ...prev, direccion: e.target.value.toUpperCase() }))
-                            }
-                            placeholder="AV. / CALLE / URB. / N°..."
-                            className="w-full h-14 px-4 rounded-2xl border-2 border-slate-300 focus:border-[#7B1523] outline-none text-base font-bold uppercase"
-                          />
+                        <div className="space-y-4">
+                          <div>
+                            <label className="text-xs font-black uppercase text-slate-500 block mb-1">
+                              Dirección Actual (Av. / Calle / Urb. / N°)
+                            </label>
+                            <input
+                              type="text"
+                              value={personalForm.direccion}
+                              onChange={(e) =>
+                                setPersonalForm((prev) => ({ ...prev, direccion: e.target.value.toUpperCase() }))
+                              }
+                              placeholder="AV. / CALLE / URB. / N°..."
+                              className="w-full h-14 px-4 rounded-2xl border-2 border-slate-300 focus:border-[#7B1523] outline-none text-base font-bold uppercase"
+                            />
+                          </div>
+
+                          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                            <label className="text-xs font-black uppercase text-slate-600 block">
+                              Distrito de Domicilio (escriba el distrito para elegir rápido)
+                            </label>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div className="sm:col-span-2 relative">
+                                <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-[18px]">
+                                  location_on
+                                </span>
+                                <input
+                                  type="text"
+                                  value={domicilioDistritoQuery}
+                                  onChange={(e) => setDomicilioDistritoQuery(e.target.value)}
+                                  placeholder="Tipee el distrito (ej: Wanchaq, San Sebastian, Sicuani)..."
+                                  className="w-full h-11 pl-10 pr-3 rounded-xl border-2 border-slate-300 bg-white focus:border-[#7B1523] outline-none text-xs font-bold"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={personalForm.ubigeo_domicilio}
+                                onChange={(e) =>
+                                  setPersonalForm((prev) => ({ ...prev, ubigeo_domicilio: e.target.value }))
+                                }
+                                placeholder="Ubigeo (6 díg.)"
+                                className="h-11 px-3 rounded-xl border-2 border-slate-300 bg-white focus:border-[#7B1523] outline-none font-mono font-black text-xs"
+                              />
+                            </div>
+
+                            {domicilioUbigeoLabel && (
+                              <div className="text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl flex items-center justify-between gap-2">
+                                <span>📍 {domicilioUbigeoLabel}</span>
+                                <span className="font-mono text-[11px]">
+                                  Ubigeo: {personalForm.ubigeo_domicilio.padStart(6, '0')}
+                                </span>
+                              </div>
+                            )}
+
+                            {domicilioDistritoResults.length > 0 && (
+                              <div className="border border-slate-200 bg-white rounded-xl divide-y divide-slate-100 max-h-48 overflow-y-auto shadow-sm">
+                                {domicilioDistritoResults.map((u, i) => {
+                                  const padded = String(u.ubigeo || '').padStart(6, '0');
+                                  const label = `${String(u.departamento || '').toUpperCase()} / ${String(u.provincia || '').toUpperCase()} / ${String(u.distrito || '').toUpperCase()}`;
+                                  return (
+                                    <button
+                                      key={i}
+                                      type="button"
+                                      onClick={() => {
+                                        setPersonalForm((prev) => ({ ...prev, ubigeo_domicilio: padded }));
+                                        setDomicilioUbigeoLabel(label);
+                                        setDomicilioDistritoQuery('');
+                                        setDomicilioDistritoResults([]);
+                                      }}
+                                      className="w-full text-left px-3 py-2 hover:bg-rose-50 text-xs font-bold flex items-center justify-between gap-2"
+                                    >
+                                      <span>
+                                        <b className="text-[#7B1523]">{u.distrito}</b> — {u.provincia} ({u.departamento})
+                                      </span>
+                                      <span className="font-mono text-[11px] text-slate-500">{padded}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       )}
 
                       {activeField.key === 'UBIGEO' && (
                         <div className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                              <label className="text-xs font-black uppercase text-slate-500 block mb-1">
-                                Código Ubigeo (6 dígitos)
-                              </label>
-                              <input
-                                type="text"
-                                value={personalForm.ubigeo}
-                                onChange={(e) => setPersonalForm((prev) => ({ ...prev, ubigeo: e.target.value }))}
-                                placeholder="Ej: 080108"
-                                className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-mono font-black"
-                              />
+                          {ubigeoLabel && (
+                            <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="text-[10px] font-black uppercase text-emerald-700 block">
+                                  Ubicación de Nacimiento Actual (mostrada en Pantalla 2)
+                                </span>
+                                <p className="text-lg font-black text-emerald-950">{ubigeoLabel}</p>
+                              </div>
+                              <span className="px-3 py-1 rounded-xl bg-white border border-emerald-300 font-mono text-xs font-black text-emerald-800">
+                                Ubigeo: {personalForm.ubigeo.padStart(6, '0')}
+                              </span>
                             </div>
-                            <div>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div className="sm:col-span-2 relative">
                               <label className="text-xs font-black uppercase text-slate-500 block mb-1">
-                                Buscar Distrito / Provincia
+                                Buscar por Distrito de Nacimiento
                               </label>
                               <input
                                 type="text"
                                 value={ubigeoQuery}
                                 onChange={(e) => setUbigeoQuery(e.target.value)}
-                                placeholder="Ej: Wanchaq, Sicuani..."
-                                className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold"
+                                placeholder="Escriba el distrito (ej: Cusco, Wanchaq, Sicuani, Abancay)..."
+                                className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold text-sm"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-xs font-black uppercase text-slate-500 block mb-1">
+                                Código Ubigeo
+                              </label>
+                              <input
+                                type="text"
+                                value={personalForm.ubigeo}
+                                onChange={(e) => setPersonalForm((prev) => ({ ...prev, ubigeo: e.target.value }))}
+                                placeholder="Ej: 080101"
+                                className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-mono font-black"
                               />
                             </div>
                           </div>
-                          {ubigeoLabel && (
-                            <p className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl">
-                              Ubicación resuelta: {ubigeoLabel}
-                            </p>
-                          )}
+
                           {ubigeoResults.length > 0 && (
-                            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-44 overflow-y-auto">
-                              {ubigeoResults.map((u, i) => (
-                                <button
-                                  key={i}
-                                  type="button"
-                                  onClick={() => {
-                                    const code = u.ubigeo_inei || u.ubigeo_reniec || '';
-                                    setPersonalForm((prev) => ({ ...prev, ubigeo: code }));
-                                    setUbigeoLabel(`${u.distrito} / ${u.provincia} / ${u.departamento}`);
-                                    setUbigeoQuery('');
-                                    setUbigeoResults([]);
-                                  }}
-                                  className="w-full text-left px-3 py-2 hover:bg-rose-50 text-xs font-bold flex justify-between"
-                                >
-                                  <span>
-                                    {u.distrito} — {u.provincia} ({u.departamento})
-                                  </span>
-                                  <span className="font-mono text-slate-500">
-                                    {u.ubigeo_inei || u.ubigeo_reniec}
-                                  </span>
-                                </button>
-                              ))}
+                            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-52 overflow-y-auto shadow-sm">
+                              {ubigeoResults.map((u, i) => {
+                                const padded = String(u.ubigeo || '').padStart(6, '0');
+                                const label = `${String(u.departamento || '').toUpperCase()} / ${String(u.provincia || '').toUpperCase()} / ${String(u.distrito || '').toUpperCase()}`;
+                                return (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() => {
+                                      setPersonalForm((prev) => ({ ...prev, ubigeo: padded }));
+                                      setUbigeoLabel(label);
+                                      setUbigeoQuery('');
+                                      setUbigeoResults([]);
+                                    }}
+                                    className="w-full text-left px-3.5 py-2.5 hover:bg-rose-50 text-xs font-bold flex items-center justify-between gap-2"
+                                  >
+                                    <span>
+                                      <b className="text-[#7B1523]">{u.distrito}</b> — {u.provincia} ({u.departamento})
+                                    </span>
+                                    <span className="font-mono text-slate-500">{padded}</span>
+                                  </button>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
                       )}
 
                       {activeField.key === 'COLEGIO_DISCAP' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div className="sm:col-span-2">
-                            <label className="text-xs font-black uppercase text-slate-500 block mb-1">
-                              Colegio de Procedencia
-                            </label>
-                            <input
-                              type="text"
-                              value={personalForm.colegio}
-                              onChange={(e) =>
-                                setPersonalForm((prev) => ({ ...prev, colegio: e.target.value.toUpperCase() }))
-                              }
-                              className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold uppercase"
-                            />
+                        <div className="space-y-4">
+                          {/* Colegio con nombre resuelto + Lupa de búsqueda en tabla `colegios` */}
+                          <div className="p-4 rounded-2xl bg-slate-50 border-2 border-slate-200 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <label className="text-[10px] font-black uppercase text-slate-500 block">
+                                  Colegio de Procedencia (Mostrado por Nombre)
+                                </label>
+                                <p className="text-base font-black text-slate-900 uppercase mt-0.5">
+                                  {resolvedSchoolInfo
+                                    ? resolvedSchoolInfo.nombre_ie
+                                    : personalForm.colegio || 'SIN COLEGIO REGISTRADO'}
+                                </p>
+                                {resolvedSchoolInfo && (
+                                  <p className="text-[11px] font-bold text-slate-500">
+                                    Cód. Modular: <span className="font-mono text-slate-700">{resolvedSchoolInfo.codigo_modular}</span>
+                                    {resolvedSchoolInfo.tipo_gestion ? ` • ${resolvedSchoolInfo.tipo_gestion}` : ''}
+                                    {resolvedSchoolInfo.distrito
+                                      ? ` • ${resolvedSchoolInfo.departamento || ''} / ${resolvedSchoolInfo.provincia || ''} / ${resolvedSchoolInfo.distrito}`
+                                      : ''}
+                                  </p>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => setShowSchoolSearch((prev) => !prev)}
+                                className="px-3.5 py-2 rounded-xl bg-[#7B1523] hover:bg-red-900 text-white text-xs font-black uppercase flex items-center gap-1.5 shadow-xs"
+                                title="Buscar colegio en catálogo oficial por nombre o código modular"
+                              >
+                                <span className="material-symbols-outlined text-[16px]">search</span>
+                                {showSchoolSearch ? 'Cerrar Buscador' : 'Buscar Colegio'}
+                              </button>
+                            </div>
+
+                            {showSchoolSearch && (
+                              <div className="space-y-2 pt-2 border-t border-slate-200">
+                                <div className="relative">
+                                  <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-[18px]">
+                                    search
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={schoolSearchQuery}
+                                    onChange={(e) => setSchoolSearchQuery(e.target.value)}
+                                    autoFocus
+                                    placeholder="Busque por nombre de colegio o código modular (ej: Ciencias, Garcilaso, 0234567)..."
+                                    className="w-full h-11 pl-10 pr-4 rounded-xl border-2 border-[#7B1523]/40 bg-white focus:border-[#7B1523] outline-none text-xs font-bold"
+                                  />
+                                </div>
+                                {searchingSchool && (
+                                  <p className="text-[11px] font-bold text-slate-400">Buscando en tabla colegios...</p>
+                                )}
+                                {schoolSearchResults.length > 0 && (
+                                  <div className="border border-slate-200 bg-white rounded-xl divide-y divide-slate-100 max-h-52 overflow-y-auto shadow-sm">
+                                    {schoolSearchResults.map((col) => (
+                                      <button
+                                        key={col.id || col.codigo_modular}
+                                        type="button"
+                                        onClick={() => {
+                                          setPersonalForm((prev) => ({
+                                            ...prev,
+                                            colegio: String(col.codigo_modular || col.nombre_ie),
+                                          }));
+                                          setResolvedSchoolInfo({
+                                            codigo_modular: col.codigo_modular,
+                                            nombre_ie: col.nombre_ie,
+                                            distrito: col.distrito,
+                                            provincia: col.provincia,
+                                            departamento: col.departamento,
+                                            tipo_gestion: col.tipo_gestion,
+                                          });
+                                          setShowSchoolSearch(false);
+                                          setSchoolSearchQuery('');
+                                          setSchoolSearchResults([]);
+                                        }}
+                                        className="w-full text-left px-3 py-2.5 hover:bg-rose-50 transition-colors flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-black text-slate-900 uppercase truncate">
+                                            {col.nombre_ie}
+                                          </p>
+                                          <p className="text-[10px] font-bold text-slate-500 truncate">
+                                            {col.distrito} / {col.provincia} / {col.departamento}
+                                            {col.tipo_gestion ? ` • ${col.tipo_gestion}` : ''}
+                                          </p>
+                                        </div>
+                                        <span className="font-mono text-[10px] font-black px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                                          {col.codigo_modular}
+                                        </span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <div>
-                            <label className="text-xs font-black uppercase text-slate-500 block mb-1">
-                              Promedio Escolar
-                            </label>
-                            <input
-                              type="text"
-                              value={personalForm.promedio_colegio}
-                              onChange={(e) =>
-                                setPersonalForm((prev) => ({ ...prev, promedio_colegio: e.target.value }))
-                              }
-                              className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold"
-                            />
-                          </div>
-                          <div className="sm:col-span-3">
-                            <label className="text-xs font-black uppercase text-slate-500 block mb-1">
-                              Discapacidad (Opcional)
-                            </label>
-                            <input
-                              type="text"
-                              value={personalForm.discapacidad}
-                              onChange={(e) =>
-                                setPersonalForm((prev) => ({
-                                  ...prev,
-                                  discapacidad: e.target.value.toUpperCase(),
-                                }))
-                              }
-                              placeholder="Ej: Ninguna / Visual / Motriz..."
-                              className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold"
-                            />
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="text-xs font-black uppercase text-slate-500 block mb-1">
+                                Promedio Escolar
+                              </label>
+                              <input
+                                type="text"
+                                value={personalForm.promedio_colegio}
+                                onChange={(e) =>
+                                  setPersonalForm((prev) => ({ ...prev, promedio_colegio: e.target.value }))
+                                }
+                                className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="text-xs font-black uppercase text-slate-500 block mb-1">
+                                Discapacidad (Catálogo Oficial)
+                              </label>
+                              <select
+                                value={personalForm.discapacidad || 'Ninguna'}
+                                onChange={(e) =>
+                                  setPersonalForm((prev) => ({
+                                    ...prev,
+                                    discapacidad: e.target.value,
+                                  }))
+                                }
+                                className="w-full h-12 px-3 rounded-xl border-2 border-slate-300 focus:border-[#7B1523] outline-none font-bold bg-white text-sm"
+                              >
+                                {personalForm.discapacidad &&
+                                  !DISCAPACIDADES_OFICIALES.includes(personalForm.discapacidad) && (
+                                    <option value={personalForm.discapacidad}>
+                                      {personalForm.discapacidad}
+                                    </option>
+                                  )}
+                                {DISCAPACIDADES_OFICIALES.map((disc) => (
+                                  <option key={disc} value={disc}>
+                                    {disc}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           </div>
                         </div>
                       )}
@@ -2480,10 +3109,37 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       )}
 
       {/* ==================================================================== */}
-      {/* TAB 2: HISTORIAL Y PLANILLA FINAL PDF                                */}
+      {/* TAB 2: AVANCE + PLANILLA OFICIAL (ADMIN) / MIS REGULARIZACIONES (OP) */}
       {/* ==================================================================== */}
-      {activeTab === 'historial' && (
+      {activeTab === 'historial' && isAdmin && (
+        <RegularizationAdminDashboard
+          user={user}
+          config={config}
+          resolveCareerArea={resolveCareerArea}
+          notify={notify}
+          onReprintTicket={handleReprintFromRecord}
+        />
+      )}
+
+      {activeTab === 'historial' && !isAdmin && (
         <div className="space-y-4">
+          <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-sky-700 text-xl">assignment_ind</span>
+              <div>
+                <p className="text-xs font-black text-sky-950 uppercase">
+                  Mis Regularizaciones — Operador: {user.name}
+                </p>
+                <p className="text-[11px] font-medium text-sky-800">
+                  Aquí se muestran únicamente los ingresantes que usted regularizó. El avance general por escuela y la Planilla Oficial Art. 74 son de acceso exclusivo para Administrador.
+                </p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-white border border-sky-200 text-sky-800 text-xs font-black whitespace-nowrap">
+              {filteredHistory.length} atendidos
+            </span>
+          </div>
+
           <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -2491,7 +3147,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
                 placeholder="Buscar DNI, nombre o carrera..."
-                className="h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold w-60 outline-none focus:border-[#7B1523]"
+                className="h-10 px-3.5 rounded-xl border border-slate-300 text-xs font-bold w-64 outline-none focus:border-[#7B1523]"
               />
               <input
                 type="date"
@@ -2508,38 +3164,16 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                 />
                 Todas las fechas
               </label>
-              <select
-                value={historyStationFilter}
-                onChange={(e) => setHistoryStationFilter(e.target.value)}
-                className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-bold bg-white"
-              >
-                <option value="Todas">Todas las Ventanillas</option>
-                {stationOptions.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={fetchHistory}
-                className="h-10 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black uppercase"
-              >
-                Actualizar
-              </button>
-              <button
-                type="button"
-                disabled={exportingPdf || filteredHistory.length === 0}
-                onClick={handleExportPlanillaPdf}
-                className="h-10 px-4 rounded-xl bg-[#7B1523] hover:bg-red-900 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-              >
-                <span className="material-symbols-outlined text-[18px]">picture_as_pdf</span>
-                {exportingPdf ? 'Generando Planilla...' : `Imprimir Planilla PDF (${filteredHistory.length})`}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={fetchHistory}
+              className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black uppercase flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[16px]">refresh</span>
+              Actualizar
+            </button>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -2562,13 +3196,13 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                   {loadingHistory ? (
                     <tr>
                       <td colSpan={9} className="py-10 text-center text-slate-400 font-bold">
-                        Cargando historial de regularizaciones...
+                        Cargando sus regularizaciones...
                       </td>
                     </tr>
                   ) : filteredHistory.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="py-10 text-center text-slate-400 font-bold">
-                        No hay regularizaciones registradas para los filtros seleccionados.
+                        Aún no registra atenciones para los filtros seleccionados.
                       </td>
                     </tr>
                   ) : (
@@ -2582,7 +3216,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                         <td className="py-2.5 px-3">
                           <div className="font-bold text-slate-800 uppercase">{rec.carrera}</div>
                           <div className="text-[10px] font-bold text-slate-500">
-                            {rec.modalidad} ({rec.semestre || rec.anio})
+                            {rec.modalidad} ({rec.datos_actualizados?.proceso_display || rec.semestre || rec.anio})
                           </div>
                         </td>
                         <td className="py-2.5 px-3 text-center">
@@ -2633,29 +3267,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() =>
-                                printRegularizacionTicket80mm(
-                                  {
-                                    stationId: rec.station_id || stationId || 'MESA-01',
-                                    operadorNombre: rec.operador_nombre || user.name,
-                                    dni: rec.dni,
-                                    nombresApellidos: rec.nombres_apellidos,
-                                    carrera: rec.carrera || '',
-                                    area: rec.datos_actualizados?.area || resolveCareerArea(rec.carrera, null),
-                                    modalidad: rec.modalidad || '',
-                                    semestre: rec.semestre || '',
-                                    anio: rec.anio || '',
-                                    numeroIngreso: rec.numero_ingreso || 1,
-                                    anulaIngresosPrevios: Boolean(rec.anula_ingresos_previos),
-                                    ingresosPrevios: rec.ingresos_previos || [],
-                                    documentos: rec.documentos_entregados || [],
-                                    textoConformidad: config.parametros.texto_conformidad_ticket,
-                                    codigoControl: rec.id.slice(0, 8).toUpperCase(),
-                                  },
-                                  selectedPrinter || undefined,
-                                  'both'
-                                )
-                              }
+                              onClick={() => handleReprintFromRecord(rec, 'both')}
                               className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase inline-flex items-center gap-1"
                               title="Reimprimir ambos tickets (Constancia + Carátula c/ barras)"
                             >
@@ -2664,29 +3276,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                             </button>
                             <button
                               type="button"
-                              onClick={() =>
-                                printRegularizacionTicket80mm(
-                                  {
-                                    stationId: rec.station_id || stationId || 'MESA-01',
-                                    operadorNombre: rec.operador_nombre || user.name,
-                                    dni: rec.dni,
-                                    nombresApellidos: rec.nombres_apellidos,
-                                    carrera: rec.carrera || '',
-                                    area: rec.datos_actualizados?.area || resolveCareerArea(rec.carrera, null),
-                                    modalidad: rec.modalidad || '',
-                                    semestre: rec.semestre || '',
-                                    anio: rec.anio || '',
-                                    numeroIngreso: rec.numero_ingreso || 1,
-                                    anulaIngresosPrevios: Boolean(rec.anula_ingresos_previos),
-                                    ingresosPrevios: rec.ingresos_previos || [],
-                                    documentos: rec.documentos_entregados || [],
-                                    textoConformidad: config.parametros.texto_conformidad_ticket,
-                                    codigoControl: rec.id.slice(0, 8).toUpperCase(),
-                                  },
-                                  selectedPrinter || undefined,
-                                  'caratula'
-                                )
-                              }
+                              onClick={() => handleReprintFromRecord(rec, 'caratula')}
                               className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
                               title="Reimprimir solo Carátula para Documentos con código de barras"
                             >
