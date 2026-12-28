@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { RegularizacionIngresante } from '../types';
+import { getUnsaacCrestDataUrl } from './regularizationSync';
 
 export interface PlanillaExportMeta {
   titulo?: string;
@@ -33,9 +34,6 @@ export interface OfficialPlanillaSection {
   fechaIngreso?: string | null;
   rows: OfficialPlanillaRow[];
 }
-
-const UNSAAC_ESCUDO_URL =
-  'https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png';
 
 async function loadImageAsDataUrl(url?: string | null): Promise<string | null> {
   if (!url) return null;
@@ -107,7 +105,7 @@ export async function exportOfficialRegularizacionPlanillaPdf(
 
   const urlList = Array.from(uniqueUrls);
   const [escudoData, ...loadedImages] = await Promise.all([
-    loadImageAsDataUrl(UNSAAC_ESCUDO_URL),
+    getUnsaacCrestDataUrl(false),
     ...urlList.map((u) => loadImageAsDataUrl(u)),
   ]);
 
@@ -433,7 +431,7 @@ export async function exportRegularizacionPlanillaPdf(
   const pageHeight = doc.internal.pageSize.getHeight();
 
   const [escudoData, ...imagePairs] = await Promise.all([
-    loadImageAsDataUrl(UNSAAC_ESCUDO_URL),
+    getUnsaacCrestDataUrl(false),
     ...records.map(async (r) => ({
       id: r.id,
       firma: await loadImageAsDataUrl(r.firma_url),

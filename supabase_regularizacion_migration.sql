@@ -156,34 +156,36 @@ BEGIN
         'regularizacion_habilitados'
     ]
     LOOP
+        EXECUTE format('GRANT ALL ON TABLE public.%I TO anon, authenticated, service_role', tbl);
         EXECUTE format('DROP POLICY IF EXISTS "allow_all_%s" ON public.%I', tbl, tbl);
         EXECUTE format('CREATE POLICY "allow_all_%s" ON public.%I FOR ALL TO anon, authenticated USING (true) WITH CHECK (true)', tbl, tbl);
     END LOOP;
 END $$;
 
--- 7. Bucket público documentos y políticas para regularizacion/firmas y regularizacion/huellas
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('documentos', 'documentos', true)
-ON CONFLICT (id) DO NOTHING;
+-- 7. Bucket público documentos y políticas (protegido contra rollback si el rol no es dueño de storage.objects)
+DO $$
+BEGIN
+    INSERT INTO storage.buckets (id, name, public)
+    VALUES ('documentos', 'documentos', true)
+    ON CONFLICT (id) DO NOTHING;
 
-DROP POLICY IF EXISTS "allow_public_read_regularizacion_docs" ON storage.objects;
-CREATE POLICY "allow_public_read_regularizacion_docs"
-ON storage.objects FOR SELECT
-TO anon, authenticated
-USING (bucket_id = 'documentos');
+    DROP POLICY IF EXISTS "allow_public_read_regularizacion_docs" ON storage.objects;
+    CREATE POLICY "allow_public_read_regularizacion_docs"
+    ON storage.objects FOR SELECT TO anon, authenticated
+    USING (bucket_id = 'documentos');
 
-DROP POLICY IF EXISTS "allow_upload_regularizacion_docs" ON storage.objects;
-CREATE POLICY "allow_upload_regularizacion_docs"
-ON storage.objects FOR INSERT
-TO anon, authenticated
-WITH CHECK (bucket_id = 'documentos');
+    DROP POLICY IF EXISTS "allow_upload_regularizacion_docs" ON storage.objects;
+    CREATE POLICY "allow_upload_regularizacion_docs"
+    ON storage.objects FOR INSERT TO anon, authenticated
+    WITH CHECK (bucket_id = 'documentos');
 
-DROP POLICY IF EXISTS "allow_update_regularizacion_docs" ON storage.objects;
-CREATE POLICY "allow_update_regularizacion_docs"
-ON storage.objects FOR UPDATE
-TO anon, authenticated
-USING (bucket_id = 'documentos')
-WITH CHECK (bucket_id = 'documentos');
+    DROP POLICY IF EXISTS "allow_update_regularizacion_docs" ON storage.objects;
+    CREATE POLICY "allow_update_regularizacion_docs"
+    ON storage.objects FOR UPDATE TO anon, authenticated
+    USING (bucket_id = 'documentos') WITH CHECK (bucket_id = 'documentos');
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'Políticas de storage.objects omitidas (bucket documentos ya existe): %', SQLERRM;
+END $$;
 
 -- 8. Activar Realtime en regularizacion_firma_cola y regularizacion_estaciones
 DO $$
@@ -205,9 +207,21 @@ BEGIN
     ) THEN
         ALTER PUBLICATION supabase_realtime ADD TABLE public.regularizacion_estaciones;
     END IF;
+EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'Realtime publication notice: %', SQLERRM;
 END $$;
 
--- 9. Columnas opcionales en participantes para tipo de documento (DNI/CE/Pasaporte) y ubigeo de domicilio
+-- 9. Columnas opcionales en participantes para tipo de documento (DNI/CE/Pasaporte), ubigeo de domicilio y código de matrícula
 ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS tipo_documento text;
 ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS ubigeo_domicilio text;
+ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS codigo_matricula text;
+
+-- 10. Recargar caché de esquema de PostgREST inmediatamente
+NOTIFY pgrst, 'reload schema';
+
+-- 11. Verificación visual: debe mostrar las 5 tablas creadas
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'public' AND table_name LIKE 'regularizacion_%'
+ORDER BY table_name;
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import QRCode from 'qrcode';
-import { supabase } from '../lib/supabaseClient';
+import { supabase, DEFAULT_URL, VALID_ANON_KEY } from '../lib/supabaseClient';
 import {
   Participant,
   RegularizacionConfig,
@@ -38,6 +38,8 @@ import {
 } from '../lib/regularizationTicket';
 import { RegularizationAdminTools } from '../components/RegularizationAdminTools';
 import { RegularizationAdminDashboard } from '../components/RegularizationAdminDashboard';
+// @ts-ignore - Vite raw import del script SQL completo
+import FULL_SQL_MIGRATION from '../supabase_regularizacion_migration.sql?raw';
 
 interface RegularizationProps {
   user: User;
@@ -46,8 +48,7 @@ interface RegularizationProps {
 
 const BIOMETRIC_URL = 'http://localhost:8081';
 
-const SHORT_SQL_HINT = `-- Ejecute el archivo frontend/supabase_regularizacion_migration.sql en el SQL Editor de Supabase
--- Crea: regularizacion_ingresantes, regularizacion_firma_cola, regularizacion_estaciones, regularizacion_config, regularizacion_habilitados`;
+const SHORT_SQL_HINT = FULL_SQL_MIGRATION || `-- Ejecute el archivo frontend/supabase_regularizacion_migration.sql en el SQL Editor de Supabase`;
 
 const parseSemesterRank = (anio?: string | null, semestre?: string | null): number => {
   const yMatch = String(anio || semestre || '').match(/(20\d{2}|19\d{2})/);
@@ -62,7 +63,8 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const pcInstanceId = useMemo(() => getOrCreatePcInstanceId(), []);
 
   // Sub-tabs
-  const [activeTab, setActiveTab] = useState<'atencion' | 'historial' | 'admin'>('atencion');
+  const [activeTab, setActiveTab] = useState<'atencion' | 'mis_atenciones' | 'avance_admin' | 'admin'>('atencion');
+  const [previewMedia, setPreviewMedia] = useState<{ title: string; url: string } | null>(null);
 
   // --- Paso 0: Estación / Máquina con bloqueo anti-colisión ---
   const [stationId, setStationId] = useState<string>(() => {
@@ -77,6 +79,13 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrLocked, setQrLocked] = useState(false);
+  const [linkedMobileLabel, setLinkedMobileLabel] = useState<string | null>(null);
+  const qrLockedRef = useRef(false);
+  const pendingSignRef = useRef<{ stationId: string; waitingSignature: boolean; firmaQueueId: string | null }>({
+    stationId: '',
+    waitingSignature: false,
+    firmaQueueId: null,
+  });
   const [dbMissingBanner, setDbMissingBanner] = useState(false);
 
   // --- Configuración & Dispositivos ---
@@ -219,6 +228,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           const mine = (data as RegularizacionEstacion[]).find((e) => e.station_id === stationId);
           if (mine) {
             setQrLocked(Boolean(mine.qr_bloqueado));
+            setLinkedMobileLabel(mine.qr_bloqueado ? mine.mobile_label || null : null);
           }
         }
       }
@@ -250,18 +260,19 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       const myName = String(user.name || '').trim().replace(/"/g, '');
       let query = supabase
         .from('regularizacion_ingresantes')
-        .select('*')
+        .select(
+          'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, datos_actualizados'
+        )
         .order('created_at', { ascending: false })
-        .limit(500);
+        .limit(250);
 
-      if (!isAdmin) {
-        if (myDni && myName) {
-          query = query.or(`operador_dni.eq."${myDni}",operador_nombre.eq."${myName}"`);
-        } else if (myDni) {
-          query = query.eq('operador_dni', myDni);
-        } else if (myName) {
-          query = query.eq('operador_nombre', myName);
-        }
+      // Mis Regularizaciones siempre filtra estrictamente al operador/usuario logueado
+      if (myDni && myName) {
+        query = query.or(`operador_dni.eq."${myDni}",operador_nombre.eq."${myName}"`);
+      } else if (myDni) {
+        query = query.eq('operador_dni', myDni);
+      } else if (myName) {
+        query = query.eq('operador_nombre', myName);
       }
 
       const { data, error } = await query;
@@ -273,7 +284,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     } catch {} finally {
       setLoadingHistory(false);
     }
-  }, [isAdmin, user]);
+  }, [user]);
 
   useEffect(() => {
     fetchConfig();
@@ -361,6 +372,143 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     const t = setInterval(fetchEstaciones, 8000);
     return () => clearInterval(t);
   }, [showStationSelector, fetchEstaciones]);
+
+  // Mantener refs actualizadas para cleanup/beforeunload y transiciones Realtime
+  useEffect(() => {
+    qrLockedRef.current = qrLocked;
+  }, [qrLocked]);
+
+  useEffect(() => {
+    pendingSignRef.current = { stationId, waitingSignature, firmaQueueId };
+  }, [stationId, waitingSignature, firmaQueueId]);
+
+  // Helper para cancelar firmas pendientes de una estación (soporta keepalive al cerrar pestaña/app)
+  const cancelPendingSignaturesForStation = useCallback(async (stId: string, useKeepalive = false) => {
+    if (!stId) return;
+    try {
+      if (useKeepalive && typeof fetch !== 'undefined') {
+        const sbUrl = (import.meta as any).env?.VITE_SUPABASE_URL || DEFAULT_URL;
+        const envKey =
+          (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || (import.meta as any).env?.VITE_SUPABASE_KEY;
+        const apiKey =
+          envKey && (envKey.startsWith('eyJ') || envKey.startsWith('sb_publishable_'))
+            ? envKey
+            : VALID_ANON_KEY;
+        fetch(
+          `${sbUrl}/rest/v1/regularizacion_firma_cola?station_id=eq.${encodeURIComponent(stId)}&status=eq.pendiente`,
+          {
+            method: 'PATCH',
+            keepalive: true,
+            headers: {
+              apikey: apiKey,
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ status: 'cancelado' }),
+          }
+        ).catch(() => {});
+        return;
+      }
+
+      await supabase
+        .from('regularizacion_firma_cola')
+        .update({ status: 'cancelado' })
+        .eq('station_id', stId)
+        .eq('status', 'pendiente');
+    } catch {}
+  }, []);
+
+  // Cancelar automáticamente cualquier firma pendiente si el operador cierra la app o cambia de módulo
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      const cur = pendingSignRef.current;
+      if (cur.stationId && (cur.waitingSignature || cur.firmaQueueId)) {
+        cancelPendingSignaturesForStation(cur.stationId, true);
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      const cur = pendingSignRef.current;
+      if (cur.stationId && (cur.waitingSignature || cur.firmaQueueId)) {
+        cancelPendingSignaturesForStation(cur.stationId, true);
+      }
+    };
+  }, [cancelPendingSignaturesForStation]);
+
+  // Detección automática en vivo del celular vinculado (Realtime en regularizacion_estaciones + respaldo 3s mientras modal QR está abierto)
+  useEffect(() => {
+    if (!stationId) return;
+
+    const applyStationRow = (row: any) => {
+      if (!row) return;
+      const nextLocked = Boolean(row.qr_bloqueado);
+      const nextLabel = nextLocked ? row.mobile_label || null : null;
+      const wasLocked = qrLockedRef.current;
+
+      setQrLocked(nextLocked);
+      setLinkedMobileLabel(nextLabel);
+
+      if (!wasLocked && nextLocked) {
+        notify(
+          `Celular Android vinculado a ${stationId}${nextLabel ? ` (${nextLabel})` : ''}.`,
+          'success'
+        );
+      } else if (wasLocked && !nextLocked) {
+        notify(`Celular desvinculado de ${stationId}.`, 'info');
+      }
+    };
+
+    // 1. Lectura inicial liviana (solo 3 columnas)
+    supabase
+      .from('regularizacion_estaciones')
+      .select('qr_bloqueado, mobile_device_id, mobile_label')
+      .eq('station_id', stationId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data) {
+          setQrLocked(Boolean(data.qr_bloqueado));
+          setLinkedMobileLabel(data.qr_bloqueado ? data.mobile_label || null : null);
+        }
+      });
+
+    // 2. Suscripción Realtime a regularizacion_estaciones (0 egress en reposo, instantáneo al vincular/desvincular en AdmisionApp)
+    const channel = supabase
+      .channel(`reg-estacion-${stationId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'regularizacion_estaciones',
+          filter: `station_id=eq.${stationId}`,
+        },
+        (payload: any) => {
+          applyStationRow(payload?.new);
+        }
+      )
+      .subscribe();
+
+    // 3. Respaldo de polling cada 3s ÚNICAMENTE mientras el modal QR está abierto (mientras escanea)
+    let qrPoller: any = null;
+    if (qrModalOpen) {
+      qrPoller = setInterval(async () => {
+        try {
+          const { data } = await supabase
+            .from('regularizacion_estaciones')
+            .select('qr_bloqueado, mobile_device_id, mobile_label')
+            .eq('station_id', stationId)
+            .maybeSingle();
+          if (data) applyStationRow(data);
+        } catch {}
+      }, 3000);
+    }
+
+    return () => {
+      if (qrPoller) clearInterval(qrPoller);
+      supabase.removeChannel(channel);
+    };
+  }, [stationId, qrModalOpen, notify]);
 
   // Resolver Área (A, B, C, D) desde cv_escuelas por código de carrera o nombre normalizado
   const resolveCareerArea = useCallback(
@@ -881,6 +1029,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
 
     setStationId(chosenStation);
     setQrLocked(Boolean(existing?.qr_bloqueado));
+    setLinkedMobileLabel(existing?.qr_bloqueado ? existing?.mobile_label || null : null);
     try {
       localStorage.setItem(REGULARIZACION_STATION_KEY, chosenStation);
     } catch {}
@@ -891,6 +1040,11 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
 
   const handleReleaseCurrentStation = async () => {
     if (stationId) {
+      if (waitingSignature || firmaQueueId) {
+        await cancelPendingSignaturesForStation(stationId, false);
+        setWaitingSignature(false);
+        setFirmaQueueId(null);
+      }
       try {
         await supabase
           .from('regularizacion_estaciones')
@@ -905,12 +1059,18 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           .eq('pc_instance_id', pcInstanceId);
       } catch {}
     }
+    setLinkedMobileLabel(null);
     setShowStationSelector(true);
     fetchEstaciones();
   };
 
   const handleToggleQrLock = async (lockState: boolean) => {
     setQrLocked(lockState);
+    if (!lockState) {
+      setLinkedMobileLabel(null);
+      setWaitingSignature(false);
+      setFirmaQueueId(null);
+    }
     if (!stationId) return;
     try {
       await supabase
@@ -921,10 +1081,15 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           updated_at: new Date().toISOString(),
         })
         .eq('station_id', stationId);
+
+      if (!lockState) {
+        await cancelPendingSignaturesForStation(stationId, false);
+      }
+
       notify(
         lockState
           ? `QR de ${stationId} bloqueado (celular vinculado).`
-          : `QR de ${stationId} desbloqueado para vincular nuevo celular.`,
+          : `Celular desvinculado de ${stationId} y solicitudes pendientes canceladas.`,
         'info'
       );
     } catch {}
@@ -1147,11 +1312,13 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   const canStartRegularization = useMemo(() => {
     if (!selectedParticipant) return false;
     const paymentOk = !config.parametros.exigir_padron_pagos || Boolean(pagoRecord?.habilitado) || isAdmin;
-    const processOk = !config.parametros.exigir_proceso_activo || processValidation.ok || isAdmin;
+    // Bloqueo estricto de procesos activos para TODOS (incluido Administrador):
+    // Si hay procesos activos configurados (ej. 2027-I), no se permite continuar con ingresos de otros años salvo Reserva de Vacante activa.
+    const processOk = !processValidation.hasActiveFilter || processValidation.ok;
     const mandatoryPending = documentos.some((d) => d.obligatorio && !d.entregado);
     const docsOk = !config.parametros.exigir_todos_requisitos || !mandatoryPending;
     return paymentOk && processOk && docsOk;
-  }, [selectedParticipant, config.parametros, pagoRecord, processValidation.ok, isAdmin, documentos]);
+  }, [selectedParticipant, config.parametros, pagoRecord, processValidation.hasActiveFilter, processValidation.ok, isAdmin, documentos]);
 
   const handleSavePersonalAndContinue = async () => {
     if (!selectedParticipant) return;
@@ -1237,6 +1404,10 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           colegio_nombre: resolvedSchoolInfo?.nombre_ie || personalForm.colegio || null,
           colegio_codigo_modular: resolvedSchoolInfo?.codigo_modular || personalForm.colegio || null,
           proceso_display: processValidation.procesoDisplay || selectedParticipant.SEMESTRE || null,
+          codigo_matricula: selectedParticipant.codigo_matricula || null,
+          nota: selectedParticipant.NOTA || null,
+          omerito: selectedParticipant.OMERITO || null,
+          filial: selectedParticipant.FILIAL || null,
           reserva_vacante: processValidation.viaReserva
             ? {
                 semestre_ingreso: activeReserva?.semestre_ingreso || selectedParticipant.SEMESTRE,
@@ -1281,9 +1452,9 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   };
 
   // ============================================================================
-  // 6. PASO 4: TICKET 80MM + HUELLA DIGITALPERSONA + FIRMA ANDROID
+  // 6. PASO 4: TICKETS 80MM (CORTE AUTOMÁTICO) + HUELLA DIGITALPERSONA + FIRMA ANDROID
   // ============================================================================
-  const handlePrintTicket = async (printMode: RegularizacionPrintMode = 'both') => {
+  const handlePrintTicket = async (printMode: RegularizacionPrintMode = 'all') => {
     if (!selectedParticipant) return;
     setPrintingTicket(true);
     try {
@@ -1300,6 +1471,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           semestre: selectedParticipant.SEMESTRE,
           anio: selectedParticipant.ANIO,
           procesoDisplay: processValidation.procesoDisplay || selectedParticipant.SEMESTRE || selectedParticipant.ANIO,
+          codigoMatricula: selectedParticipant.codigo_matricula || null,
           nota: selectedParticipant.NOTA,
           omerito: selectedParticipant.OMERITO,
           filial: selectedParticipant.FILIAL,
@@ -1323,12 +1495,15 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
             .update({ ticket_impreso: true })
             .eq('id', activeRegId);
         }
+        const totalSent = res.ticketsPrinted || (anulaIngresosPrevios ? 3 : 2);
         notify(
-          printMode === 'both'
-            ? 'Enviados 2 tickets: Constancia de Ingreso + Carátula para Documentos (con código de barras).'
+          printMode === 'all' || printMode === 'both'
+            ? `Enviados ${totalSent} tickets con corte automático (Constancia Art. 74°${anulaIngresosPrevios ? ' + Anulación Ingresos Previos' : ''} + Resumen con código de barras).`
             : printMode === 'caratula'
-              ? 'Ticket Carátula para Documentos (código de barras) enviado a impresora.'
-              : 'Constancia de Ingreso enviada a impresora térmica 80mm.',
+              ? 'Ticket Resumen para Documentos (código de barras) enviado a impresora.'
+              : printMode === 'anulacion'
+                ? 'Ticket de Anulación de Ingresos Previos enviado a impresora.'
+                : 'Constancia de Ingreso (Art. 74°) enviada a impresora térmica 80mm.',
           'success'
         );
       } else {
@@ -1346,7 +1521,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     const filePath = `regularizacion/huellas/${selectedParticipant.CODPOSTULANTE}_${Date.now()}.png`;
     const { error: uploadErr } = await supabase.storage
       .from('documentos')
-      .upload(filePath, blob, { contentType: 'image/png', upsert: true });
+      .upload(filePath, blob, { contentType: 'image/png', cacheControl: '31536000', upsert: true });
     if (uploadErr) throw uploadErr;
 
     const { data: pub } = supabase.storage.from('documentos').getPublicUrl(filePath);
@@ -1595,12 +1770,10 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
     const myName = String(user.name || '').trim().toLowerCase();
 
     return historyList.filter((rec) => {
-      if (!isAdmin) {
-        const recDni = String(rec.operador_dni || '').trim();
-        const recName = String(rec.operador_nombre || '').trim().toLowerCase();
-        const isMine = (myDni && recDni === myDni) || (myName && recName === myName);
-        if (!isMine) return false;
-      }
+      const recDni = String(rec.operador_dni || '').trim();
+      const recName = String(rec.operador_nombre || '').trim().toLowerCase();
+      const isMine = (myDni && recDni === myDni) || (myName && recName === myName);
+      if (!isMine) return false;
       if (!historyShowAllDates && historyDateFilter) {
         const recDate = (rec.created_at || '').slice(0, 10);
         if (recDate !== historyDateFilter) return false;
@@ -1616,7 +1789,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       }
       return true;
     });
-  }, [historyList, isAdmin, user, historyShowAllDates, historyDateFilter, historySearch]);
+  }, [historyList, user, historyShowAllDates, historyDateFilter, historySearch]);
 
   const handleReprintFromRecord = useCallback(
     (rec: RegularizacionIngresante, mode: 'both' | 'caratula') => {
@@ -1633,6 +1806,10 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           anio: rec.anio || '',
           procesoDisplay: rec.datos_actualizados?.proceso_display || rec.semestre || '',
           tipoDocumento: rec.datos_actualizados?.tipo_documento || 'DNI',
+          codigoMatricula: rec.datos_actualizados?.codigo_matricula || null,
+          nota: rec.datos_actualizados?.nota || undefined,
+          omerito: rec.datos_actualizados?.omerito || undefined,
+          filial: rec.datos_actualizados?.filial || undefined,
           numeroIngreso: rec.numero_ingreso || 1,
           anulaIngresosPrevios: Boolean(rec.anula_ingresos_previos),
           ingresosPrevios: rec.ingresos_previos || [],
@@ -1641,7 +1818,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           codigoControl: rec.id.slice(0, 8).toUpperCase(),
         },
         selectedPrinter || undefined,
-        mode
+        mode === 'both' ? 'all' : 'caratula'
       );
     },
     [stationId, user.name, resolveCareerArea, config.parametros.texto_conformidad_ticket, selectedPrinter]
@@ -1725,12 +1902,18 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                   ? 'bg-emerald-900/70 border-emerald-500/60 text-emerald-200 hover:bg-emerald-800/70'
                   : 'bg-indigo-700 hover:bg-indigo-600 border-indigo-500 text-white'
               }`}
-              title="Mostrar QR de emparejamiento para AdmisionApp Android"
+              title={
+                qrLocked
+                  ? `Celular vinculado${linkedMobileLabel ? `: ${linkedMobileLabel}` : ''}`
+                  : 'Mostrar QR de emparejamiento para AdmisionApp Android'
+              }
             >
               <span className="material-symbols-outlined text-[16px]">
-                {qrLocked ? 'lock' : 'qr_code_2'}
+                {qrLocked ? 'smartphone' : 'qr_code_2'}
               </span>
-              <span>{qrLocked ? 'Celular Vinculado' : 'QR Celular'}</span>
+              <span className="max-w-[170px] truncate">
+                {qrLocked ? linkedMobileLabel || 'Celular Vinculado' : 'QR Celular'}
+              </span>
             </button>
           )}
 
@@ -1811,22 +1994,33 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         <button
           type="button"
           onClick={() => {
-            setActiveTab('historial');
-            if (!isAdmin) fetchHistory();
+            setActiveTab('mis_atenciones');
+            fetchHistory();
           }}
           className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
-            activeTab === 'historial'
+            activeTab === 'mis_atenciones'
               ? 'bg-[#7B1523] text-white shadow-sm'
               : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
           }`}
         >
-          <span className="material-symbols-outlined text-[17px]">
-            {isAdmin ? 'analytics' : 'assignment_ind'}
-          </span>
-          {isAdmin
-            ? 'Avance y Planilla Oficial (Admin)'
-            : `Mis Regularizaciones (${historyList.length})`}
+          <span className="material-symbols-outlined text-[17px]">assignment_ind</span>
+          Mis Regularizaciones ({historyList.length})
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('avance_admin')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+              activeTab === 'avance_admin'
+                ? 'bg-[#7B1523] text-white shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[17px]">analytics</span>
+            Avance y Planilla Oficial (Admin)
+          </button>
+        )}
 
         {isAdmin && (
           <button
@@ -2057,9 +2251,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                           ? 'bg-sky-50 border-sky-400 text-sky-950'
                           : processValidation.ok
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                            : config.parametros.exigir_proceso_activo
-                              ? 'bg-rose-50 border-rose-400 text-rose-900'
-                              : 'bg-amber-50 border-amber-300 text-amber-900'
+                            : 'bg-rose-50 border-rose-500 text-rose-900'
                       }`}
                     >
                       <div className="flex items-center gap-3">
@@ -2068,13 +2260,19 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                             ? 'event_available'
                             : processValidation.ok
                               ? 'verified'
-                              : 'event_busy'}
+                              : 'block'}
                         </span>
                         <div>
                           <p className="text-xs font-black uppercase tracking-wider">
-                            {processValidation.label}
+                            {processValidation.ok
+                              ? processValidation.label
+                              : `BLOQUEADO: ${processValidation.label}`}
                           </p>
-                          <p className="text-xs font-bold opacity-85">{processValidation.detail}</p>
+                          <p className="text-xs font-bold opacity-90">
+                            {processValidation.ok
+                              ? processValidation.detail
+                              : `${processValidation.detail} No se permite continuar (aplica a operadores y administrador).`}
+                          </p>
                         </div>
                       </div>
                       {processValidation.viaReserva && (
@@ -2882,10 +3080,12 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                           )}
                         </div>
                         <h3 className="text-base font-black text-slate-900 uppercase">
-                          1. Constancia + Ticket Documentos (2x 80mm)
+                          1. Tickets Térmicos 80mm ({anulaIngresosPrevios ? '3 Tickets' : '2 Tickets'} c/ Corte Automático)
                         </h3>
                         <p className="text-xs text-slate-500 font-medium">
-                          Imprime <b>2 tickets</b>: (1) Constancia de Ingreso y (2) Carátula para engrapar con Proceso, Área {selectedParticipantArea ? `(${selectedParticipantArea})` : ''}, Modalidad, Carrera y <b>DNI en código de barras</b>.
+                          Imprime con <b>corte automático</b>: (1) <b>Constancia de Ingreso Art. 74°</b> con Escudo UNSAAC y Cód. Matrícula
+                          {anulaIngresosPrevios ? ', (2) Aviso de Anulación de Ingresos Previos' : ''}, y ({anulaIngresosPrevios ? '3' : '2'}){' '}
+                          <b>Resumen para Documentos</b> con Área {selectedParticipantArea ? `(${selectedParticipantArea})` : ''} y <b>DNI en código de barras</b>.
                         </p>
                       </div>
 
@@ -2893,32 +3093,42 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                         <button
                           type="button"
                           disabled={printingTicket}
-                          onClick={() => handlePrintTicket('both')}
+                          onClick={() => handlePrintTicket('all')}
                           className="h-12 w-full rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2"
                         >
                           <span className="material-symbols-outlined">print</span>
                           {printingTicket
-                            ? 'Imprimiendo 2 tickets...'
+                            ? `Imprimiendo ${anulaIngresosPrevios ? '3' : '2'} tickets...`
                             : ticketImpreso
-                              ? 'Reimprimir Ambos (2 Tickets)'
-                              : 'Imprimir Constancia + Carátula'}
+                              ? `Reimprimir Todos (${anulaIngresosPrevios ? '3' : '2'} Tickets)`
+                              : `Imprimir ${anulaIngresosPrevios ? '3' : '2'} Tickets (Corte Automático)`}
                         </button>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className={`grid ${anulaIngresosPrevios ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
                           <button
                             type="button"
                             disabled={printingTicket}
                             onClick={() => handlePrintTicket('constancia')}
                             className="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase"
                           >
-                            Solo Constancia
+                            1. Constancia
                           </button>
+                          {anulaIngresosPrevios && (
+                            <button
+                              type="button"
+                              disabled={printingTicket}
+                              onClick={() => handlePrintTicket('anulacion')}
+                              className="py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-[10px] font-black uppercase"
+                            >
+                              2. Anulación
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={printingTicket}
                             onClick={() => handlePrintTicket('caratula')}
                             className="py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase"
                           >
-                            Solo Carátula (Barras)
+                            {anulaIngresosPrevios ? '3. Carátula' : '2. Carátula'}
                           </button>
                         </div>
                       </div>
@@ -3109,19 +3319,9 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
       )}
 
       {/* ==================================================================== */}
-      {/* TAB 2: AVANCE + PLANILLA OFICIAL (ADMIN) / MIS REGULARIZACIONES (OP) */}
+      {/* TAB 2: MIS REGULARIZACIONES (OPERADOR Y ADMIN — SOLO SUS ATENCIONES) */}
       {/* ==================================================================== */}
-      {activeTab === 'historial' && isAdmin && (
-        <RegularizationAdminDashboard
-          user={user}
-          config={config}
-          resolveCareerArea={resolveCareerArea}
-          notify={notify}
-          onReprintTicket={handleReprintFromRecord}
-        />
-      )}
-
-      {activeTab === 'historial' && !isAdmin && (
+      {activeTab === 'mis_atenciones' && (
         <div className="space-y-4">
           <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -3131,7 +3331,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                   Mis Regularizaciones — Operador: {user.name}
                 </p>
                 <p className="text-[11px] font-medium text-sky-800">
-                  Aquí se muestran únicamente los ingresantes que usted regularizó. El avance general por escuela y la Planilla Oficial Art. 74 son de acceso exclusivo para Administrador.
+                  Historial exclusivo de los ingresantes que usted regularizó. Las imágenes de firma y huella se cargan solo al hacer clic en "Ver" para ahorrar ancho de banda.
                 </p>
               </div>
             </div>
@@ -3189,7 +3389,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                     <th className="py-3 px-3 text-center">Firma</th>
                     <th className="py-3 px-3 text-center">Huella</th>
                     <th className="py-3 px-3">Mesa / Fecha</th>
-                    <th className="py-3 px-3 text-right">Ticket</th>
+                    <th className="py-3 px-3 text-right">Tickets</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -3232,22 +3432,36 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                         </td>
                         <td className="py-2 px-3 text-center">
                           {rec.firma_url ? (
-                            <img
-                              src={rec.firma_url}
-                              alt="Firma"
-                              className="h-10 max-w-[90px] mx-auto object-contain bg-white border border-slate-200 rounded p-0.5"
-                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewMedia({
+                                  title: `Firma — ${rec.nombres_apellidos} (${rec.dni})`,
+                                  url: rec.firma_url!,
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black uppercase"
+                            >
+                              ✓ Ver
+                            </button>
                           ) : (
                             <span className="text-[10px] text-slate-400">—</span>
                           )}
                         </td>
                         <td className="py-2 px-3 text-center">
                           {rec.huella_url ? (
-                            <img
-                              src={rec.huella_url}
-                              alt="Huella"
-                              className="h-10 w-8 mx-auto object-contain bg-white border border-slate-200 rounded p-0.5"
-                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewMedia({
+                                  title: `Huella — ${rec.nombres_apellidos} (${rec.dni})`,
+                                  url: rec.huella_url!,
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black uppercase"
+                            >
+                              ✓ Ver
+                            </button>
                           ) : (
                             <span className="text-[10px] text-slate-400">—</span>
                           )}
@@ -3269,16 +3483,16 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                               type="button"
                               onClick={() => handleReprintFromRecord(rec, 'both')}
                               className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase inline-flex items-center gap-1"
-                              title="Reimprimir ambos tickets (Constancia + Carátula c/ barras)"
+                              title="Reimprimir todos los tickets con corte automático"
                             >
                               <span className="material-symbols-outlined text-[14px]">print</span>
-                              2x 80mm
+                              {rec.anula_ingresos_previos ? '3x 80mm' : '2x 80mm'}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleReprintFromRecord(rec, 'caratula')}
                               className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
-                              title="Reimprimir solo Carátula para Documentos con código de barras"
+                              title="Reimprimir solo Resumen para Documentos con código de barras"
                             >
                               <span className="material-symbols-outlined text-[14px]">barcode</span>
                             </button>
@@ -3292,6 +3506,19 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 3: AVANCE POR ÁREAS Y PLANILLA OFICIAL ART. 74 (SOLO ADMIN)      */}
+      {/* ==================================================================== */}
+      {activeTab === 'avance_admin' && isAdmin && (
+        <RegularizationAdminDashboard
+          user={user}
+          config={config}
+          resolveCareerArea={resolveCareerArea}
+          notify={notify}
+          onReprintTicket={handleReprintFromRecord}
+        />
       )}
 
       {/* ==================================================================== */}
@@ -3334,12 +3561,18 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
             <div className="p-6 text-center space-y-4">
               {qrLocked ? (
                 <div className="p-6 rounded-2xl bg-emerald-50 border-2 border-emerald-300 space-y-3">
-                  <span className="material-symbols-outlined text-5xl text-emerald-600">lock</span>
+                  <span className="material-symbols-outlined text-5xl text-emerald-600">smartphone</span>
                   <h4 className="text-base font-black uppercase text-emerald-900">
                     QR Bloqueado — Celular Vinculado a {stationId}
                   </h4>
+                  {linkedMobileLabel && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-emerald-300 text-emerald-900 text-xs font-black">
+                      <span className="material-symbols-outlined text-[15px] text-emerald-600">verified</span>
+                      <span>{linkedMobileLabel}</span>
+                    </div>
+                  )}
                   <p className="text-xs text-emerald-800 font-medium">
-                    El código QR está oculto por seguridad para evitar que otro celular escanee esta ventanilla por error.
+                    El código QR está oculto por seguridad para evitar que otro celular escanee esta ventanilla por error. Al desvincular también se cancelará cualquier firma pendiente.
                   </p>
                   <button
                     type="button"
@@ -3378,6 +3611,36 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                   </div>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL VISTA PREVIA BAJO DEMANDA DE FIRMA / HUELLA (AHORRO EGRESS) */}
+      {previewMedia && (
+        <div
+          className="fixed inset-0 z-[130] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewMedia(null)}
+        >
+          <div
+            className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <h3 className="text-xs font-black uppercase truncate">{previewMedia.title}</h3>
+              <button
+                type="button"
+                onClick={() => setPreviewMedia(null)}
+                className="size-8 rounded-full hover:bg-white/10 flex items-center justify-center shrink-0"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="p-6 bg-slate-50 flex items-center justify-center">
+              <img
+                src={previewMedia.url}
+                alt={previewMedia.title}
+                className="max-h-72 object-contain bg-white border border-slate-200 rounded-xl p-2 shadow-sm"
+              />
             </div>
           </div>
         </div>

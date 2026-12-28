@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { RegularizacionScreenState } from '../types';
-import { subscribeExtendedScreenState } from '../lib/regularizationSync';
+import { subscribeExtendedScreenState, UNSAAC_ESCUDO_FALLBACK_URL } from '../lib/regularizationSync';
 
-const UNSAAC_ESCUDO =
-  'https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png';
+const UNSAAC_ESCUDO_LOCAL = './escudo_unsaac_oficial.png';
 
 export const RegularizationScreen: React.FC = () => {
   const [screenState, setScreenState] = useState<RegularizacionScreenState>({
@@ -47,7 +46,17 @@ export const RegularizationScreen: React.FC = () => {
       <header className="px-6 py-4 bg-gradient-to-r from-[#5C0F1A] via-[#7B1523] to-[#5C0F1A] border-b border-rose-400/20 flex items-center justify-between gap-4 shrink-0 shadow-lg">
         <div className="flex items-center gap-4 min-w-0">
           <div className="size-14 rounded-2xl bg-white/95 p-1.5 shadow-md flex items-center justify-center shrink-0">
-            <img src={UNSAAC_ESCUDO} alt="UNSAAC" className="w-full h-full object-contain" />
+            <img
+              src={UNSAAC_ESCUDO_LOCAL}
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (img.dataset.fallbackApplied) return;
+                img.dataset.fallbackApplied = '1';
+                img.src = UNSAAC_ESCUDO_FALLBACK_URL;
+              }}
+              alt="UNSAAC"
+              className="w-full h-full object-contain"
+            />
           </div>
           <div className="min-w-0">
             <p className="text-xs font-extrabold uppercase tracking-[0.22em] text-amber-300 truncate">

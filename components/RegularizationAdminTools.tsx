@@ -61,6 +61,13 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
   const [importingPagos, setImportingPagos] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // --- C. Carga Masiva de Códigos de Matrícula a participantes.codigo_matricula ---
+  const [matriculaProcess, setMatriculaProcess] = useState(
+    (config.parametros?.procesos_activos || [])[0] || config.parametros?.proceso_activo || ''
+  );
+  const [importingMatriculas, setImportingMatriculas] = useState(false);
+  const matriculaFileRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     setDraftConfig(config);
   }, [config]);
@@ -394,6 +401,85 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
       onRefreshEstaciones();
     } catch (err: any) {
       notify(`Error liberando estación: ${err?.message}`, 'error');
+    }
+  };
+
+  const handleUploadMatriculasFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportingMatriculas(true);
+    try {
+      const ext = file.name.split('.').pop()?.toLowerCase();
+      let rawRows: any[] = [];
+      if (ext === 'csv' || ext === 'txt') {
+        const text = await file.text();
+        const parsed = Papa.parse(text, { header: true, skipEmptyLines: true });
+        rawRows = (parsed.data || []) as any[];
+      } else {
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: 'array' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        rawRows = XLSX.utils.sheet_to_json(ws, { defval: '' }) as any[];
+      }
+
+      const pairs: Array<{ dni: string; codigo: string }> = [];
+      rawRows.forEach((row) => {
+        const keys = Object.keys(row || {});
+        const findVal = (regex: RegExp) => {
+          const k = keys.find((key) => regex.test(key.toLowerCase()));
+          return k ? String(row[k] ?? '').trim() : '';
+        };
+        const dni = findVal(/dni|doc|codpostulante|documento|identidad/).replace(/\D/g, '');
+        const codigo = findVal(/matricula|cod_mat|codigo_mat|cod_alu|codigo_alu|codigo/);
+        if (dni.length >= 6 && codigo) {
+          pairs.push({ dni, codigo });
+        }
+      });
+
+      if (pairs.length === 0) {
+        notify('No se detectaron columnas DNI y CODIGO_MATRICULA válidas en el archivo.', 'warning');
+        return;
+      }
+
+      const targetSem = matriculaProcess.trim().toUpperCase();
+      let updated = 0;
+      let notFound = 0;
+
+      for (let i = 0; i < pairs.length; i += 15) {
+        const chunk = pairs.slice(i, i + 15);
+        await Promise.all(
+          chunk.map(async ({ dni, codigo }) => {
+            let q = supabase
+              .from('participantes')
+              .update({ codigo_matricula: codigo })
+              .eq('CODPOSTULANTE', dni);
+            if (targetSem) {
+              q = q.eq('SEMESTRE', targetSem);
+            }
+            const { data, error } = await q.select('id');
+            if (error) {
+              if (error.code === '42703' || error.code === 'PGRST204') {
+                throw new Error(
+                  'Falta la columna codigo_matricula en participantes. Ejecute: ALTER TABLE public.participantes ADD COLUMN IF NOT EXISTS codigo_matricula text;'
+                );
+              }
+              return;
+            }
+            if (data && data.length > 0) updated += data.length;
+            else notFound += 1;
+          })
+        );
+      }
+
+      notify(
+        `Códigos de matrícula cargados: ${updated} actualizado(s)${notFound > 0 ? `, ${notFound} DNI(s) no encontrados` : ''}.`,
+        'success'
+      );
+    } catch (err: any) {
+      notify(err?.message || 'Error cargando códigos de matrícula.', 'error');
+    } finally {
+      setImportingMatriculas(false);
+      if (matriculaFileRef.current) matriculaFileRef.current.value = '';
     }
   };
 
@@ -919,20 +1005,28 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
               <input
                 type="checkbox"
                 className="mt-0.5"
-                checked={Boolean(draftConfig.parametros.exigir_proceso_activo)}
+                checked={
+                  Boolean(draftConfig.parametros.exigir_proceso_activo) ||
+                  (draftConfig.parametros.procesos_activos || []).length > 0
+                }
                 onChange={(e) =>
                   setDraftConfig((prev) => ({
                     ...prev,
-                    parametros: { ...prev.parametros, exigir_proceso_activo: e.target.checked },
+                    parametros: {
+                      ...prev.parametros,
+                      exigir_proceso_activo: e.target.checked,
+                      procesos_activos: e.target.checked ? prev.parametros.procesos_activos || [] : [],
+                      proceso_activo: e.target.checked ? prev.parametros.proceso_activo || '' : '',
+                    },
                   }))
                 }
               />
               <div>
                 <p className="text-xs font-black text-slate-800 uppercase">
-                  Exigir pertenecer a un Proceso Activo (o Reserva de Vacante vigente)
+                  Bloqueo estricto de Proceso Activo (aplica a Operadores y Administrador)
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Si está activo, los operadores solo podrán regularizar ingresantes de los procesos seleccionados abajo o con Reserva de Vacante cuyo semestre de inicio coincida con ellos.
+                  Mientras haya al menos un semestre seleccionado abajo, nadie podrá continuar con ingresantes de años pasados salvo que cuenten con Reserva de Vacante vigente cuyo semestre de inicio coincida.
                 </p>
               </div>
             </label>
@@ -978,6 +1072,7 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
                             ...prev.parametros,
                             procesos_activos: next,
                             proceso_activo: next[0] || '',
+                            exigir_proceso_activo: next.length > 0,
                           },
                         }));
                       }}
@@ -1139,6 +1234,50 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
                   })}
                 </div>
               )}
+            </div>
+
+            {/* Carga Masiva de Códigos de Matrícula (para Ticket 1 Constancia Art. 74°) */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+              <div>
+                <h3 className="text-xs font-black uppercase text-slate-800 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[#7B1523] text-[18px]">badge</span>
+                  Códigos de Matrícula (Ticket Constancia)
+                </h3>
+                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                  Suba un Excel o CSV con columnas <code>DNI</code> y <code>CODIGO_MATRICULA</code> para asignar el código en <code>participantes</code>.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={matriculaProcess}
+                  onChange={(e) => setMatriculaProcess(e.target.value)}
+                  className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-black uppercase flex-1 min-w-[140px]"
+                >
+                  <option value="">Todos los semestres del DNI</option>
+                  {availableProcesses.slice(0, 15).map((sem) => (
+                    <option key={sem} value={sem}>
+                      Solo proceso {sem}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  ref={matriculaFileRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.txt"
+                  onChange={handleUploadMatriculasFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={importingMatriculas}
+                  onClick={() => matriculaFileRef.current?.click()}
+                  className="h-9 px-3.5 rounded-xl bg-[#7B1523] hover:bg-red-900 text-white text-xs font-black uppercase flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                  {importingMatriculas ? 'Cargando...' : 'Subir Excel/CSV'}
+                </button>
+              </div>
             </div>
 
             {/* Utilidad SQL */}

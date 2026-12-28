@@ -276,6 +276,9 @@ export interface Participant {
   nota_examen_anulado?: string | null;
   resolucion_anulacion?: string | null;
   fecha_examen_anulado?: string | null;
+  tipo_documento?: string | null;
+  ubigeo_domicilio?: string | null;
+  codigo_matricula?: string | null;
 }
 
 export interface AttendanceRecord {
@@ -753,6 +756,7 @@ export interface RegularizacionIngresoPrevio {
   modalidad: string;
   semestre: string;
   anio: string;
+  filial?: string;
   fecha_ingreso?: string;
   nota?: string;
   omerito?: string;

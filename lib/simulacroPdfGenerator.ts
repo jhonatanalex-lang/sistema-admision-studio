@@ -52,7 +52,7 @@ export async function getShieldLogoBase64(): Promise<string | null> {
       fallbackImg.onerror = () => resolve(null);
       fallbackImg.src = 'https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png';
     };
-    img.src = '/escudo_unsaac_oficial.png';
+    img.src = './escudo_unsaac_oficial.png';
   });
 }
 

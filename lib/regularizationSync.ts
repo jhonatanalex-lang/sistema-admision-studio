@@ -371,24 +371,111 @@ export async function closeExtendedScreenWindow(): Promise<void> {
   webPopupRef = null;
 }
 
+export const UNSAAC_ESCUDO_FALLBACK_URL =
+  'https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png';
+
+const crestCache: { color?: string | null; thermal?: string | null } = {};
+
+/**
+ * Carga y redimensiona el Escudo Oficial de la UNSAAC una sola vez en memoria.
+ * Prioriza el archivo local empaquetado (`escudo_unsaac_oficial.png`) para consumir
+ * 0 bytes de egress en Supabase Storage y funcionar 100% offline en Electron.
+ */
+export async function getUnsaacCrestDataUrl(thermalMonochrome = false): Promise<string | null> {
+  const cacheKey = thermalMonochrome ? 'thermal' : 'color';
+  if (crestCache[cacheKey] !== undefined) return crestCache[cacheKey] || null;
+
+  const candidates = ['./escudo_unsaac_oficial.png', '/escudo_unsaac_oficial.png', UNSAAC_ESCUDO_FALLBACK_URL];
+
+  const loadFromSrc = (src: string): Promise<HTMLImageElement | null> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      if (src.startsWith('http')) img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+
+  let loadedImg: HTMLImageElement | null = null;
+  for (const src of candidates) {
+    loadedImg = await loadFromSrc(src);
+    if (loadedImg && (loadedImg.naturalWidth || loadedImg.width) > 0) break;
+  }
+
+  if (!loadedImg) {
+    crestCache[cacheKey] = null;
+    return null;
+  }
+
+  try {
+    const srcW = loadedImg.naturalWidth || loadedImg.width;
+    const srcH = loadedImg.naturalHeight || loadedImg.height;
+    const targetW = thermalMonochrome ? 160 : 200;
+    const scale = Math.min(1, targetW / srcW);
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(loadedImg, 0, 0, w, h);
+
+    if (thermalMonochrome) {
+      // Alto contraste en escala de grises para impresión térmica 80mm nítida
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const a = d[i + 3];
+        if (a < 25) {
+          d[i] = 255;
+          d[i + 1] = 255;
+          d[i + 2] = 255;
+          d[i + 3] = 255;
+        } else {
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          const contrast = Math.max(0, Math.min(255, Math.round((lum - 128) * 1.45 + 118)));
+          d[i] = contrast;
+          d[i + 1] = contrast;
+          d[i + 2] = contrast;
+          d[i + 3] = 255;
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    const dataUrl = canvas.toDataURL('image/png');
+    crestCache[cacheKey] = dataUrl;
+    return dataUrl;
+  } catch {
+    crestCache[cacheKey] = null;
+    return null;
+  }
+}
+
 /**
  * Mejora el contraste de la huella digital capturada por DigitalPersona (BiometricBridge.exe)
- * para que salga nítida y con fondo blanco limpio al imprimirse en la Planilla Final.
+ * y la compacta (máx. 240px de ancho) para impresión nítida en Planilla Final con mínimo consumo de egress.
  */
 export async function enhanceFingerprintForPrint(dataUrl: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       try {
+        const maxW = 240;
+        const scale = img.width > maxW ? maxW / img.width : 1;
         const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) return resolve(dataUrl);
 
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const d = imgData.data;
@@ -416,7 +503,7 @@ export async function enhanceFingerprintForPrint(dataUrl: string): Promise<strin
         }
 
         ctx.putImageData(imgData, 0, 0);
-        resolve(canvas.toDataURL('image/png', 1.0));
+        resolve(canvas.toDataURL('image/png'));
       } catch {
         resolve(dataUrl);
       }

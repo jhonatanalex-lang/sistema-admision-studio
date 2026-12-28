@@ -1486,7 +1486,7 @@ export const Loans: React.FC<LoansProps> = ({ user, notify }) => {
                     {/* Encabezado UNSAAC con Logos */}
                     <div className="flex items-center justify-between pb-4 border-b-2 border-double border-slate-300 mb-6 gap-4">
                       <img 
-                        src="https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png" 
+                        src="./escudo_unsaac_oficial.png" 
                         alt="Escudo UNSAAC" 
                         className="h-14 w-auto object-contain shrink-0"
                       />
@@ -1656,7 +1656,7 @@ export const Loans: React.FC<LoansProps> = ({ user, notify }) => {
               {/* Cabecera UNSAAC con Logos */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '2px double #000', paddingBottom: '12px', marginBottom: '25px' }}>
                 <img 
-                  src="https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/escudo%20oficial-02%20(2).png" 
+                  src="./escudo_unsaac_oficial.png" 
                   alt="Escudo UNSAAC" 
                   style={{ height: '60px', width: 'auto', objectFit: 'contain' }}
                 />

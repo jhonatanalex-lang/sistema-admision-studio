@@ -1,5 +1,6 @@
 import JsBarcode from 'jsbarcode';
 import { getSavedPrinterName } from './ticketPrinter';
+import { getUnsaacCrestDataUrl, UNSAAC_ESCUDO_FALLBACK_URL } from './regularizationSync';
 import { RegularizacionDocumentoEntregado, RegularizacionIngresoPrevio } from '../types';
 
 export interface RegularizacionTicketData {
@@ -14,6 +15,7 @@ export interface RegularizacionTicketData {
   anio: string;
   procesoDisplay?: string | null;
   tipoDocumento?: string | null;
+  codigoMatricula?: string | null;
   nota?: string;
   omerito?: string;
   filial?: string;
@@ -27,7 +29,7 @@ export interface RegularizacionTicketData {
   codigoControl?: string;
 }
 
-export type RegularizacionPrintMode = 'both' | 'constancia' | 'caratula';
+export type RegularizacionPrintMode = 'both' | 'all' | 'constancia' | 'anulacion' | 'caratula';
 
 const escapeHtml = (val?: string | null) =>
   String(val || '')
@@ -58,7 +60,10 @@ export function generateDniBarcodeSvg(dni: string): string {
       background: '#ffffff',
       lineColor: '#000000',
     });
-    svg.setAttribute('style', 'max-width: 100%; height: auto; display: block; margin: 0 auto; shape-rendering: crispEdges;');
+    svg.setAttribute(
+      'style',
+      'max-width: 100%; height: auto; display: block; margin: 0 auto; shape-rendering: crispEdges;'
+    );
     return svg.outerHTML;
   } catch (err) {
     console.warn('No se pudo generar código de barras SVG:', err);
@@ -81,207 +86,176 @@ const SHARED_80MM_STYLES = `
   html, body {
     width: 72mm;
     margin: 0 auto;
-    padding: 2mm 1.5mm 5mm 1.5mm;
+    padding: 2mm 1.5mm 4mm 1.5mm;
     font-family: 'Arial', 'Helvetica', sans-serif;
     color: #000000;
     background: #ffffff;
-    font-size: 10.5px;
-    line-height: 1.3;
+    font-size: 10px;
+    line-height: 1.32;
   }
   .center { text-align: center; }
   .bold { font-weight: 800; }
   .upper { text-transform: uppercase; }
-  .header-uni { font-size: 11px; font-weight: 900; letter-spacing: 0.2px; }
-  .header-dir { font-size: 10px; font-weight: 800; margin-top: 1px; }
+  .crest-wrap {
+    text-align: center;
+    margin-bottom: 3px;
+  }
+  .crest-img {
+    width: 44px;
+    height: 50px;
+    object-fit: contain;
+    display: inline-block;
+  }
+  .header-uni {
+    font-size: 10.5px;
+    font-weight: 900;
+    line-height: 1.2;
+    letter-spacing: 0.2px;
+  }
+  .header-dir {
+    font-size: 9.8px;
+    font-weight: 800;
+    margin-top: 2px;
+    letter-spacing: 0.3px;
+  }
   .title-banner {
-    background: #000;
-    color: #fff;
-    font-size: 11px;
-    font-weight: 900;
-    padding: 4px 6px;
-    margin: 6px 0 4px 0;
-    letter-spacing: 0.4px;
-  }
-  .meta-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 9px;
-    font-weight: 700;
-    border-bottom: 1px dashed #000;
-    padding-bottom: 4px;
-    margin-bottom: 5px;
-  }
-  .dni-box {
-    border: 1.5px solid #000;
-    padding: 5px 6px;
-    margin-bottom: 5px;
-  }
-  .dni-big {
-    font-size: 15px;
-    font-weight: 900;
-    letter-spacing: 1px;
-  }
-  .name-big {
+    background: #000000;
+    color: #ffffff;
     font-size: 11.5px;
     font-weight: 900;
-    margin-top: 2px;
+    padding: 4.5px 5px;
+    margin: 6px 0 6px 0;
+    letter-spacing: 0.5px;
+    text-align: center;
+  }
+  .art74-body {
+    font-size: 9.6px;
+    line-height: 1.38;
+    text-align: justify;
+    margin-bottom: 7px;
+  }
+  .detail-box {
+    border-top: 1.5px solid #000;
+    border-bottom: 1.5px solid #000;
+    padding: 4px 0;
+    margin-bottom: 6px;
   }
   .info-table {
     width: 100%;
     border-collapse: collapse;
-    margin-bottom: 5px;
   }
   .info-table td {
     padding: 2px 0;
     vertical-align: top;
-    font-size: 9.8px;
+    font-size: 9.5px;
+    line-height: 1.3;
   }
   .info-table td.lbl {
-    width: 34%;
+    width: 41%;
     font-weight: 800;
+    padding-right: 4px;
   }
   .info-table td.val {
-    font-weight: 600;
-  }
-  .divider {
-    border-top: 1px dashed #000;
-    margin: 5px 0;
-  }
-  .section-title {
-    font-size: 9.5px;
-    font-weight: 900;
-    text-transform: uppercase;
-    margin-bottom: 3px;
-  }
-  .doc-item {
-    font-size: 9px;
-    margin-bottom: 1.5px;
-  }
-  .alert-box {
-    border: 1.5px solid #000;
-    margin: 6px 0;
-  }
-  .alert-title {
-    background: #000;
-    color: #fff;
-    font-size: 9.5px;
-    font-weight: 900;
-    padding: 2.5px 4px;
-    text-align: center;
-  }
-  .alert-body {
-    padding: 4px;
-    font-size: 8.8px;
     font-weight: 700;
+  }
+  .matricula-row td {
+    border-top: 1px dashed #000;
+    padding-top: 4px !important;
+    padding-bottom: 2px !important;
+  }
+  .matricula-code {
+    font-size: 12.5px !important;
+    font-weight: 900 !important;
+    letter-spacing: 0.8px;
+  }
+  .footer-note {
+    text-align: center;
+    font-size: 8.5px;
+    line-height: 1.35;
+    margin-top: 4px;
+  }
+  .dni-card {
+    border: 1.5px solid #000;
+    padding: 5px 6px;
+    margin-bottom: 6px;
+  }
+  .prev-list {
+    border-top: 1px dashed #000;
+    border-bottom: 1px dashed #000;
+    padding: 5px 0;
+    margin-bottom: 6px;
+    font-size: 9.3px;
+    line-height: 1.35;
   }
   .prev-item {
-    margin-top: 2px;
-    font-weight: 800;
+    margin-top: 3px;
+    padding-left: 3px;
   }
-  .conformity {
-    font-size: 8.5px;
-    text-align: justify;
-    margin-top: 5px;
-  }
-  .footer {
-    font-size: 8.5px;
-    margin-top: 7px;
-    text-align: center;
-    font-weight: 700;
-  }
-  /* Estilos específicos Ticket 2: Carátula para engrapar a documentos */
-  .slip-top-grid {
-    display: flex;
+  .slip-box {
     border: 2px solid #000;
-    margin: 5px 0;
-  }
-  .slip-proc {
-    flex: 1;
-    padding: 5px 6px;
+    padding: 6px 5px;
     text-align: center;
-    border-right: 2px solid #000;
+    margin-bottom: 6px;
   }
-  .slip-proc-lbl {
-    font-size: 8.5px;
-    font-weight: 800;
-    letter-spacing: 0.4px;
-  }
-  .slip-proc-val {
-    font-size: 14px;
-    font-weight: 900;
-    margin-top: 1px;
-  }
-  .slip-area {
-    width: 24mm;
+  .slip-proceso {
+    display: inline-block;
     background: #000;
     color: #fff;
-    padding: 5px 4px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }
-  .slip-area-lbl {
-    font-size: 8px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-  }
-  .slip-area-val {
-    font-size: 16px;
+    font-size: 11.5px;
     font-weight: 900;
-    line-height: 1.05;
+    padding: 2px 8px;
+    margin-bottom: 4px;
+    letter-spacing: 0.4px;
   }
-  .slip-highlight-box {
-    border: 2px solid #000;
-    padding: 5px 6px;
-    margin-bottom: 5px;
-    text-align: center;
-  }
-  .slip-highlight-lbl {
-    font-size: 8px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-    border-bottom: 1px solid #000;
-    padding-bottom: 2px;
-    margin-bottom: 3px;
-  }
-  .slip-mod-val {
-    font-size: 12px;
+  .slip-modalidad {
+    font-size: 10.8px;
     font-weight: 900;
+    text-transform: uppercase;
+    line-height: 1.25;
+  }
+  .slip-carrera {
+    font-size: 11.5px;
+    font-weight: 900;
+    text-transform: uppercase;
     line-height: 1.2;
-  }
-  .slip-career-val {
-    font-size: 12.5px;
-    font-weight: 900;
-    line-height: 1.2;
-  }
-  .slip-normal-block {
-    padding: 4px 2px;
-    font-size: 10.2px;
-    line-height: 1.38;
-  }
-  .slip-normal-row {
-    margin-bottom: 2px;
-  }
-  .slip-barcode-wrap {
-    margin-top: 5px;
+    margin-top: 4px;
     padding-top: 4px;
     border-top: 1px dashed #000;
+  }
+  .slip-area {
+    font-size: 10px;
+    font-weight: 900;
+    margin-top: 3px;
+    text-transform: uppercase;
+  }
+  .barcode-wrap {
+    border-top: 1px dashed #000;
+    border-bottom: 1px dashed #000;
+    padding: 6px 2px;
+    margin: 6px 0;
     text-align: center;
   }
   .cut-line {
     border-top: 1.5px dashed #000;
-    margin: 10px 0;
+    margin: 10px 0 8px 0;
     padding-top: 3px;
     text-align: center;
     font-size: 8.5px;
     font-weight: 800;
+    letter-spacing: 0.5px;
     page-break-before: always;
+  }
+  .feed-bottom {
+    height: 6mm;
   }
 `;
 
-function buildConstanciaBodyHtml(data: RegularizacionTicketData): string {
-  const nowStr =
+function formatProcesoLabel(data: RegularizacionTicketData): string {
+  return (data.procesoDisplay || data.semestre || data.anio || '-').trim().toUpperCase();
+}
+
+function formatNow(data: RegularizacionTicketData): string {
+  return (
     data.fechaHora ||
     new Date().toLocaleString('es-PE', {
       day: '2-digit',
@@ -289,234 +263,188 @@ function buildConstanciaBodyHtml(data: RegularizacionTicketData): string {
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-      second: '2-digit',
-    });
+    })
+  );
+}
 
-  const deliveredDocs = (data.documentos || []).filter((d) => d.entregado);
-  const missingDocs = (data.documentos || []).filter((d) => !d.entregado);
+/**
+ * TICKET 1: CONSTANCIA DE INGRESO (ART. 74°) — Para el Ingresante
+ */
+function buildConstanciaBodyHtml(data: RegularizacionTicketData, crestSrc: string | null): string {
+  const ahora = formatNow(data);
+  const proceso = formatProcesoLabel(data);
+  const tipoDoc = (data.tipoDocumento || 'DNI').toUpperCase();
+  const carreraConArea = data.area
+    ? `${data.carrera} (ÁREA ${data.area})`
+    : data.carrera;
+  const notaMerito = [
+    data.nota ? `NOTA: ${data.nota}` : null,
+    data.omerito ? `MÉRITO N° ${data.omerito}` : null,
+  ]
+    .filter(Boolean)
+    .join('  |  ') || '—';
+  const codMatricula = (data.codigoMatricula || '').trim() || 'POR ASIGNAR';
 
-  const prevWarningHtml =
-    data.anulaIngresosPrevios && data.ingresosPrevios?.length > 0
-      ? `
-      <div class="alert-box">
-        <div class="alert-title">AVISO DE REINGRESO (${data.numeroIngreso}° INGRESO)</div>
-        <div class="alert-body">
-          Por el presente nuevo ingreso, quedan ANULADOS los ingresos anteriores registrados:
-          ${data.ingresosPrevios
-            .map(
-              (p) =>
-                `<div class="prev-item">• ${escapeHtml(p.carrera)} (${escapeHtml(p.semestre || p.anio)} - ${escapeHtml(p.modalidad)})</div>`
-            )
-            .join('')}
-        </div>
-      </div>`
-      : '';
+  const crestHtml = crestSrc
+    ? `<div class="crest-wrap"><img src="${crestSrc}" alt="Escudo UNSAAC" class="crest-img" /></div>`
+    : '';
 
   return `
-    <div class="center">
-      <div class="header-uni">UNSAAC — CUSCO</div>
-      <div class="header-dir">DIRECCIÓN DE ADMISIÓN</div>
-      <div class="title-banner">CONSTANCIA DE INGRESO / REGULARIZACIÓN</div>
+    ${crestHtml}
+    <div class="center header-uni">UNIVERSIDAD NACIONAL DE SAN ANTONIO ABAD DEL CUSCO</div>
+    <div class="center header-dir">DIRECCIÓN DE ADMISIÓN</div>
+
+    <div class="title-banner">CONSTANCIA DE INGRESO</div>
+
+    <p class="art74-body">
+      Que mediante el <strong>Art. 74° del Reglamento de Admisión vigente</strong>, se otorga la presente Constancia de Ingreso al(a) Sr.(ta) <strong class="upper">${escapeHtml(data.nombresApellidos)}</strong>, identificado(a) con <strong>${escapeHtml(tipoDoc)} N° ${escapeHtml(data.dni)}</strong>, por haber concluido satisfactoriamente con el proceso establecido en el mencionado artículo, con el siguiente detalle:
+    </p>
+
+    <div class="detail-box">
+      <table class="info-table">
+        <tr>
+          <td class="lbl">ESCUELA PROF.:</td>
+          <td class="val upper" style="font-weight:900;">${escapeHtml(carreraConArea)}</td>
+        </tr>
+        <tr>
+          <td class="lbl">MODALIDAD:</td>
+          <td class="val upper">${escapeHtml(data.modalidad)}</td>
+        </tr>
+        <tr>
+          <td class="lbl">PROCESO:</td>
+          <td class="val upper" style="font-weight:900;">${escapeHtml(proceso)}</td>
+        </tr>
+        <tr>
+          <td class="lbl">SEDE / FILIAL:</td>
+          <td class="val upper">${escapeHtml(data.filial || 'CUSCO')}</td>
+        </tr>
+        <tr>
+          <td class="lbl">NOTA / MÉRITO:</td>
+          <td class="val upper">${escapeHtml(notaMerito)}</td>
+        </tr>
+        <tr class="matricula-row">
+          <td class="lbl">CÓD. MATRÍCULA:</td>
+          <td class="val upper matricula-code">${escapeHtml(codMatricula)}</td>
+        </tr>
+      </table>
     </div>
 
-    <div class="meta-row">
-      <span>VENTANILLA: ${escapeHtml(data.stationId)}</span>
-      <span>${escapeHtml(nowStr)}</span>
+    <div class="footer-note">
+      <div><strong>Emitido:</strong> ${escapeHtml(ahora)} &nbsp;|&nbsp; <strong>Ventanilla:</strong> ${escapeHtml(data.stationId || 'MESA-01')}</div>
+      ${data.codigoControl ? `<div><strong>Cód. Control:</strong> ${escapeHtml(data.codigoControl)}</div>` : ''}
+      <div style="margin-top:2px; font-weight:800;">Conserve esta constancia para su matrícula.</div>
     </div>
-
-    <div class="dni-box center">
-      <div class="dni-big">${escapeHtml(data.tipoDocumento || 'DNI')}: ${escapeHtml(data.dni)}</div>
-      <div class="name-big upper">${escapeHtml(data.nombresApellidos)}</div>
-    </div>
-
-    <table class="info-table">
-      <tr>
-        <td class="lbl">CARRERA:</td>
-        <td class="val upper bold">${escapeHtml(data.carrera)}</td>
-      </tr>
-      ${
-        data.area
-          ? `<tr>
-              <td class="lbl">ÁREA:</td>
-              <td class="val upper bold">ÁREA ${escapeHtml(data.area)}</td>
-            </tr>`
-          : ''
-      }
-      <tr>
-        <td class="lbl">MODALIDAD:</td>
-        <td class="val upper">${escapeHtml(data.modalidad)}</td>
-      </tr>
-      <tr>
-        <td class="lbl">PROCESO:</td>
-        <td class="val bold">${escapeHtml(data.procesoDisplay || data.semestre || data.anio)} ${data.filial ? `• ${escapeHtml(data.filial)}` : ''}</td>
-      </tr>
-      ${
-        data.omerito || data.nota
-          ? `<tr>
-              <td class="lbl">MÉRITO / NOTA:</td>
-              <td class="val">Puesto ${escapeHtml(data.omerito || '-')} • Nota ${escapeHtml(data.nota || '-')}</td>
-            </tr>`
-          : ''
-      }
-      ${
-        data.reciboPago
-          ? `<tr>
-              <td class="lbl">RECIBO PAGO:</td>
-              <td class="val">${escapeHtml(data.reciboPago)}</td>
-            </tr>`
-          : ''
-      }
-      <tr>
-        <td class="lbl">INGRESO N°:</td>
-        <td class="val bold">${data.numeroIngreso}° INGRESO REGISTRADO</td>
-      </tr>
-    </table>
-
-    ${prevWarningHtml}
-
-    <div class="divider"></div>
-    <div class="section-title">DOCUMENTOS VERIFICADOS (${deliveredDocs.length}/${(data.documentos || []).length})</div>
-    ${deliveredDocs.map((d) => `<div class="doc-item">[✓] ${escapeHtml(d.nombre)}</div>`).join('')}
-    ${
-      missingDocs.length > 0
-        ? `<div class="doc-item" style="margin-top:3px;font-weight:800;">Pendientes: ${missingDocs
-            .map((d) => escapeHtml(d.nombre))
-            .join(', ')}</div>`
-        : ''
-    }
-
-    <div class="divider"></div>
-    <div class="conformity">
-      ${escapeHtml(
-        data.textoConformidad ||
-          'El ingresante declara conformidad con sus datos personales verificados y documentos entregados en la Dirección de Admisión UNSAAC.'
-      )}
-    </div>
-
-    <div class="footer">
-      Atendido por: ${escapeHtml(data.operadorNombre)}<br/>
-      ${data.codigoControl ? `Control: ${escapeHtml(data.codigoControl)}<br/>` : ''}
-      CONSERVE ESTA CONSTANCIA DE INGRESO
-    </div>
+    <div class="feed-bottom"></div>
   `;
 }
 
 /**
- * Ticket 2: Carátula / Talón para engrapar a los documentos entregados por el ingresante.
- * Resalta: Proceso, Área, Modalidad y Carrera; luego Nombre y DNI en letra normal + Código de Barras del DNI.
+ * TICKET 2 (CONDICIONAL): AVISO DE ANULACIÓN DE INGRESOS PREVIOS
+ * Solo se imprime cuando anulaIngresosPrevios === true y existen ingresos previos.
  */
-function buildDocumentSlipBodyHtml(data: RegularizacionTicketData): string {
-  const nowStr =
-    data.fechaHora ||
-    new Date().toLocaleString('es-PE', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-  const deliveredCount = (data.documentos || []).filter((d) => d.entregado).length;
-  const totalDocs = (data.documentos || []).length;
-  const barcodeSvg = generateDniBarcodeSvg(data.dni);
-  const procesoText = (data.procesoDisplay || data.semestre || data.anio || '—').toUpperCase();
-  const areaText = data.area ? String(data.area).trim().toUpperCase() : '—';
+function buildAnulacionBodyHtml(data: RegularizacionTicketData): string {
+  const ahora = formatNow(data);
+  const proceso = formatProcesoLabel(data);
+  const tipoDoc = (data.tipoDocumento || 'DNI').toUpperCase();
+  const prevListHtml = (data.ingresosPrevios || [])
+    .map(
+      (p) => `
+      <div class="prev-item">
+        • <strong>${escapeHtml(p.semestre || p.anio || '')}</strong> — ${escapeHtml(p.modalidad || '')}<br/>
+        &nbsp;&nbsp;<span class="upper">${escapeHtml(p.carrera || '')}</span>${p.filial ? ` (${escapeHtml(p.filial)})` : ''}
+      </div>`
+    )
+    .join('');
 
   return `
-    <div class="center">
-      <div class="header-uni">UNSAAC • DIRECCIÓN DE ADMISIÓN</div>
-      <div class="title-banner">EXPEDIENTE FÍSICO — ENGRAPAR A DOCUMENTOS</div>
+    <div class="center header-uni">UNSAAC — DIRECCIÓN DE ADMISIÓN</div>
+    <div class="title-banner" style="font-size:10px;">
+      AVISO DE ANULACIÓN DE INGRESOS PREVIOS (${data.numeroIngreso}° INGRESO)
     </div>
 
-    <!-- RESALTADO 1: PROCESO + ÁREA -->
-    <div class="slip-top-grid">
-      <div class="slip-proc">
-        <div class="slip-proc-lbl">PROCESO / SEMESTRE</div>
-        <div class="slip-proc-val upper">${escapeHtml(procesoText)}</div>
-      </div>
-      <div class="slip-area">
-        <div class="slip-area-lbl">ÁREA</div>
-        <div class="slip-area-val">${escapeHtml(areaText)}</div>
-      </div>
+    <div class="dni-card">
+      <div class="upper" style="font-size:10.8px; font-weight:900;">${escapeHtml(data.nombresApellidos)}</div>
+      <div style="font-size:10px; font-weight:800; margin-top:2px;">${escapeHtml(tipoDoc)}: ${escapeHtml(data.dni)}</div>
     </div>
 
-    <!-- RESALTADO 2: MODALIDAD -->
-    <div class="slip-highlight-box">
-      <div class="slip-highlight-lbl">MODALIDAD DE INGRESO</div>
-      <div class="slip-mod-val upper">${escapeHtml(data.modalidad || '—')}</div>
+    <p class="art74-body">
+      Se deja constancia de que al concluir la regularización de su nuevo ingreso a <strong class="upper">${escapeHtml(data.carrera)} (${escapeHtml(proceso)})</strong>, quedan <strong>ANULADOS</strong> sus ingresos anteriores registrados en la institución:
+    </p>
+
+    <div class="prev-list">
+      <div style="font-weight:900; margin-bottom:2px;">INGRESO(S) ANTERIOR(ES) ANULADO(S):</div>
+      ${prevListHtml}
     </div>
 
-    <!-- RESALTADO 3: CARRERA / ESCUELA PROFESIONAL -->
-    <div class="slip-highlight-box">
-      <div class="slip-highlight-lbl">ESCUELA PROFESIONAL / CARRERA</div>
-      <div class="slip-career-val upper">${escapeHtml(data.carrera || '—')}</div>
-      ${data.filial ? `<div style="font-size:9px;font-weight:800;margin-top:2px;">SEDE / FILIAL: ${escapeHtml(data.filial)}</div>` : ''}
+    <div class="footer-note">
+      <div><strong>Fecha:</strong> ${escapeHtml(ahora)} &nbsp;|&nbsp; <strong>Mesa:</strong> ${escapeHtml(data.stationId || 'MESA-01')}</div>
+      <div><strong>Atendido por:</strong> <span class="upper">${escapeHtml(data.operadorNombre)}</span></div>
+    </div>
+    <div class="feed-bottom"></div>
+  `;
+}
+
+/**
+ * TICKET 3: RESUMEN / CARÁTULA PARA ENGRAPAR A DOCUMENTOS + CÓDIGO DE BARRAS DEL DNI
+ */
+function buildCaratulaBodyHtml(data: RegularizacionTicketData): string {
+  const ahora = formatNow(data);
+  const proceso = formatProcesoLabel(data);
+  const tipoDoc = (data.tipoDocumento || 'DNI').toUpperCase();
+  const barcodeSvg = generateDniBarcodeSvg(data.dni);
+  const areaFilial = [
+    data.area ? `ÁREA: ${data.area}` : null,
+    data.filial ? `SEDE: ${data.filial}` : null,
+  ]
+    .filter(Boolean)
+    .join('  •  ');
+
+  return `
+    <div class="center header-uni" style="font-size:9.5px;">UNSAAC • DIRECCIÓN DE ADMISIÓN</div>
+    <div class="title-banner" style="font-size:10.5px;">RESUMEN PARA DOCUMENTOS</div>
+
+    <div class="slip-box">
+      <div class="slip-proceso">PROCESO ${escapeHtml(proceso)}</div>
+      <div class="slip-modalidad">${escapeHtml(data.modalidad)}</div>
+      <div class="slip-carrera">${escapeHtml(data.carrera)}</div>
+      ${areaFilial ? `<div class="slip-area">${escapeHtml(areaFilial)}</div>` : ''}
     </div>
 
-    <!-- DATOS EN LETRA NORMAL: NOMBRE Y DNI -->
-    <div class="slip-normal-block">
-      <div class="slip-normal-row"><strong>Nombre:</strong> ${escapeHtml(data.nombresApellidos)}</div>
-      <div class="slip-normal-row"><strong>${escapeHtml(data.tipoDocumento || 'DNI')}:</strong> ${escapeHtml(data.dni)}</div>
-      <div class="slip-normal-row" style="font-size:9px;">
-        Mesa: ${escapeHtml(data.stationId)} • Docs: ${deliveredCount}/${totalDocs} • ${escapeHtml(nowStr)}
-      </div>
+    <div style="font-size:9.8px; line-height:1.38; margin-bottom:4px;">
+      <div><strong>INGRESANTE:</strong> <span class="upper">${escapeHtml(data.nombresApellidos)}</span></div>
+      <div><strong>${escapeHtml(tipoDoc)}:</strong> <span style="font-weight:900; font-size:11px;">${escapeHtml(data.dni)}</span></div>
       ${
         data.anulaIngresosPrevios
-          ? `<div style="font-size:9px;font-weight:900;border:1px solid #000;padding:2px 4px;margin-top:3px;text-align:center;">${data.numeroIngreso}° INGRESO — ANULA INGRESOS ANTERIORES</div>`
+          ? `<div style="margin-top:2px; font-weight:900;">OBS.: ${data.numeroIngreso}° INGRESO (ANULA ANTERIOR)</div>`
           : ''
       }
     </div>
 
-    <!-- CÓDIGO DE BARRAS DEL DNI PARA LECTOR ÓPTICO -->
-    <div class="slip-barcode-wrap">
+    <div class="barcode-wrap">
       ${barcodeSvg}
     </div>
+
+    <div style="font-size:8.8px; line-height:1.4;">
+      <div><strong>ATENDIDO POR:</strong> <span class="upper">${escapeHtml(data.operadorNombre)}</span></div>
+      <div style="display:flex; justify-content:space-between; margin-top:2px;">
+        <span><strong>MESA:</strong> ${escapeHtml(data.stationId || 'MESA-01')}</span>
+        <span>${escapeHtml(ahora)}</span>
+      </div>
+    </div>
+    <div class="feed-bottom"></div>
   `;
 }
 
-export function generateRegularizacionTicketHtml(data: RegularizacionTicketData): string {
+function wrapSingleTicketHtml(title: string, bodyHtml: string): string {
   return `<!DOCTYPE html>
-<html>
+<html lang="es">
   <head>
-    <meta charset="utf-8" />
-    <title>Constancia de Regularización - ${escapeHtml(data.dni)}</title>
+    <meta charset="UTF-8" />
+    <title>${escapeHtml(title)}</title>
     <style>${SHARED_80MM_STYLES}</style>
   </head>
   <body>
-    ${buildConstanciaBodyHtml(data)}
-    <br/>
-  </body>
-</html>`;
-}
-
-export function generateDocumentSlipTicketHtml(data: RegularizacionTicketData): string {
-  return `<!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Carátula Documentos - ${escapeHtml(data.dni)}</title>
-    <style>${SHARED_80MM_STYLES}</style>
-  </head>
-  <body>
-    ${buildDocumentSlipBodyHtml(data)}
-    <br/>
-  </body>
-</html>`;
-}
-
-export function generateCombinedDualTicketsHtml(data: RegularizacionTicketData): string {
-  return `<!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>Constancia + Carátula Documentos - ${escapeHtml(data.dni)}</title>
-    <style>${SHARED_80MM_STYLES}</style>
-  </head>
-  <body>
-    ${buildConstanciaBodyHtml(data)}
-    <div class="cut-line">✂ - - - CORTAR AQUÍ / ENGRAPAR A DOCUMENTOS - - - ✂</div>
-    ${buildDocumentSlipBodyHtml(data)}
-    <br/>
+    ${bodyHtml}
   </body>
 </html>`;
 }
@@ -561,68 +489,104 @@ async function printHtmlViaWebIframe(htmlContent: string): Promise<{ success: bo
 }
 
 /**
- * Imprime en ticketera térmica 80mm:
- * - mode === 'both' (por defecto): imprime 2 tickets separados (en Electron dispara 2 trabajos consecutivos
- *   para que la ticketera corte automáticamente entre la Constancia de Ingreso y el Ticket para Engrapar;
- *   en Web los envía en una sola ventana con salto de página/línea de corte).
- * - mode === 'constancia': solo Ticket 1 (Constancia de Ingreso).
- * - mode === 'caratula': solo Ticket 2 (Carátula para engrapar a documentos con código de barras).
+ * Imprime en ticketera térmica 80mm con corte automático entre cada ticket:
+ * - mode === 'all' | 'both' (por defecto):
+ *     1) Ticket 1: Constancia de Ingreso (Art. 74°) con Escudo UNSAAC → ✂ corte automático
+ *     2) Ticket 2: Aviso de Anulación de Ingresos Previos (SOLO si anulaIngresosPrevios) → ✂ corte automático
+ *     3) Ticket 3: Resumen/Carátula para Documentos con Código de Barras y Operador → ✂ corte automático
+ * - En Electron cada ticket se envía como trabajo independiente para activar la guillotina automáticamente.
  */
 export async function printRegularizacionTicket80mm(
   data: RegularizacionTicketData,
   printerName?: string,
-  mode: RegularizacionPrintMode = 'both'
-): Promise<{ success: boolean; mode: 'electron' | 'web'; error?: string }> {
+  mode: RegularizacionPrintMode = 'all'
+): Promise<{ success: boolean; mode: 'electron' | 'web'; ticketsPrinted?: number; error?: string }> {
   try {
     const chosenPrinter = printerName || getSavedPrinterName() || undefined;
     const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
 
+    // Cargar escudo oficial UNSAAC una sola vez en caché local (0 egress Supabase)
+    const crestDataUrl = (await getUnsaacCrestDataUrl(true)) || UNSAAC_ESCUDO_FALLBACK_URL;
+
+    const hasPrevCancellation =
+      Boolean(data.anulaIngresosPrevios) && Array.isArray(data.ingresosPrevios) && data.ingresosPrevios.length > 0;
+
+    // Armar la secuencia exacta de tickets según el modo
+    const jobs: Array<{ title: string; bodyHtml: string }> = [];
+    if (mode === 'all' || mode === 'both') {
+      jobs.push({
+        title: `Constancia de Ingreso - ${data.dni}`,
+        bodyHtml: buildConstanciaBodyHtml(data, crestDataUrl),
+      });
+      if (hasPrevCancellation) {
+        jobs.push({
+          title: `Aviso Anulacion Ingresos Previos - ${data.dni}`,
+          bodyHtml: buildAnulacionBodyHtml(data),
+        });
+      }
+      jobs.push({
+        title: `Resumen para Documentos - ${data.dni}`,
+        bodyHtml: buildCaratulaBodyHtml(data),
+      });
+    } else if (mode === 'constancia') {
+      jobs.push({
+        title: `Constancia de Ingreso - ${data.dni}`,
+        bodyHtml: buildConstanciaBodyHtml(data, crestDataUrl),
+      });
+    } else if (mode === 'anulacion') {
+      if (hasPrevCancellation) {
+        jobs.push({
+          title: `Aviso Anulacion Ingresos Previos - ${data.dni}`,
+          bodyHtml: buildAnulacionBodyHtml(data),
+        });
+      }
+    } else if (mode === 'caratula') {
+      jobs.push({
+        title: `Resumen para Documentos - ${data.dni}`,
+        bodyHtml: buildCaratulaBodyHtml(data),
+      });
+    }
+
+    if (jobs.length === 0) {
+      return { success: false, mode: 'web', error: 'No hay tickets aplicables para imprimir.' };
+    }
+
+    // 1. Modo Electron: trabajos separados para corte automático por la guillotina de la impresora térmica
     if (electronAPI?.printTicket80mm) {
-      if (mode === 'both') {
-        const htmlConstancia = generateRegularizacionTicketHtml(data);
-        const res1 = await electronAPI.printTicket80mm({
-          htmlContent: htmlConstancia,
-          printerName: chosenPrinter,
-        });
-        if (!res1?.success) {
-          console.warn('[Regularización Print] Falló Ticket 1 en Electron:', res1?.error);
-        } else {
-          // Pequeña pausa para que la guillotina de la ticketera complete el corte antes del Ticket 2
-          await new Promise((r) => setTimeout(r, 450));
-          const htmlCaratula = generateDocumentSlipTicketHtml(data);
-          const res2 = await electronAPI.printTicket80mm({
-            htmlContent: htmlCaratula,
-            printerName: chosenPrinter,
-          });
-          if (res2?.success) {
-            return { success: true, mode: 'electron' };
-          }
-          console.warn('[Regularización Print] Falló Ticket 2 en Electron:', res2?.error);
-        }
-      } else {
-        const htmlSingle =
-          mode === 'caratula'
-            ? generateDocumentSlipTicketHtml(data)
-            : generateRegularizacionTicketHtml(data);
+      let printedCount = 0;
+      for (let i = 0; i < jobs.length; i++) {
+        const html = wrapSingleTicketHtml(jobs[i].title, jobs[i].bodyHtml);
         const res = await electronAPI.printTicket80mm({
-          htmlContent: htmlSingle,
+          htmlContent: html,
           printerName: chosenPrinter,
         });
-        if (res?.success) {
-          return { success: true, mode: 'electron' };
+        if (!res?.success) {
+          console.warn(`[Regularización Print] Falló Ticket ${i + 1} en Electron:`, res?.error);
+          if (i === 0) break; // Caer a impresión Web si el primer trabajo falla
+        } else {
+          printedCount++;
+          if (i < jobs.length - 1) {
+            // Pausa breve para que la guillotina termine el corte antes del siguiente ticket
+            await new Promise((r) => setTimeout(r, 500));
+          }
         }
-        console.warn('[Regularización Print] Falló Electron, usando modo web:', res?.error);
+      }
+      if (printedCount > 0) {
+        return { success: true, mode: 'electron', ticketsPrinted: printedCount };
       }
     }
 
-    const webHtml =
-      mode === 'both'
-        ? generateCombinedDualTicketsHtml(data)
-        : mode === 'caratula'
-          ? generateDocumentSlipTicketHtml(data)
-          : generateRegularizacionTicketHtml(data);
+    // 2. Fallback Web (Chrome/Edge): separa cada ticket con salto de página y línea de corte
+    const combinedBody = jobs
+      .map((j, idx) =>
+        idx === 0
+          ? j.bodyHtml
+          : `<div class="cut-line">✂ - - - CORTE DE TICKET ${idx + 1} - - - ✂</div>${j.bodyHtml}`
+      )
+      .join('');
+    const webHtml = wrapSingleTicketHtml(`Tickets Regularización - ${data.dni}`, combinedBody);
     const webRes = await printHtmlViaWebIframe(webHtml);
-    return { success: webRes.success, mode: 'web', error: webRes.error };
+    return { success: webRes.success, mode: 'web', ticketsPrinted: jobs.length, error: webRes.error };
   } catch (err: any) {
     return { success: false, mode: 'web', error: err?.message || 'Error al imprimir ticket.' };
   }

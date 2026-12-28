@@ -81,6 +81,7 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
   const [detailSearch, setDetailSearch] = useState('');
   const [detailOperator, setDetailOperator] = useState('Todos');
   const [detailDate, setDetailDate] = useState('');
+  const [previewMedia, setPreviewMedia] = useState<{ title: string; url: string } | null>(null);
 
   // 1. Cargar lista de procesos/semestres existentes (más reciente a más antiguo)
   useEffect(() => {
@@ -117,14 +118,14 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
     if (!selectedProcess) return;
     setLoading(true);
     try {
-      // Paginación en bloques de 1000 para no truncar procesos grandes
+      // Paginación en bloques de 1000 con columnas específicas (mínimo egress en Supabase)
       const allParts: Participant[] = [];
       let start = 0;
       const step = 1000;
       while (true) {
         const { data, error } = await supabase
           .from('participantes')
-          .select('*')
+          .select('id, CODPOSTULANTE, NOMBRE, CARRERA, codigo_carrera, FILIAL, MODALIDAD, SEMESTRE, ANIO, NOTA, OMERITO, FECHAINGRESO')
           .eq('SEMESTRE', selectedProcess)
           .range(start, start + step - 1);
         if (error) throw error;
@@ -134,15 +135,17 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
         start += step;
       }
 
-      // Traer reservas con inicio en este proceso + todas las regularizaciones completadas
+      // Traer reservas con inicio en este proceso + regularizaciones completadas (columnas específicas)
       const [resRes, regRes] = await Promise.all([
         supabase
           .from('reserva_vacantes_detalles')
-          .select('*, batch:reserva_vacantes_bloques(*)')
+          .select('id, student_code, student_name, carrera, starting_semester, semestre_ingreso, admission_modality, is_withdrawn')
           .eq('starting_semester', selectedProcess),
         supabase
           .from('regularizacion_ingresantes')
-          .select('*')
+          .select(
+            'id, created_at, dni, nombres_apellidos, carrera, modalidad, semestre, anio, firma_url, huella_url, station_id, operador_dni, operador_nombre, estado, numero_ingreso, anula_ingresos_previos, ingresos_previos, documentos_entregados, datos_actualizados'
+          )
           .eq('estado', 'Completado')
           .order('created_at', { ascending: false })
           .limit(3000),
@@ -270,6 +273,31 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
       .filter((x) => !schoolSearch.trim() || x.carrera.toLowerCase().includes(schoolSearch.trim().toLowerCase()))
       .sort((a, b) => a.carrera.localeCompare(b.carrera, 'es'));
 
+    // Agrupar escuelas por Área (A, B, C, D, y otras)
+    const areaOrder = ['A', 'B', 'C', 'D'];
+    const areaGroupMap = new Map<
+      string,
+      {
+        area: string;
+        total: number;
+        regularizados: number;
+        escuelas: Array<{ carrera: string; area: string; total: number; regularizados: number }>;
+      }
+    >();
+    byEscuela.forEach((esc) => {
+      const aKey = areaOrder.includes(esc.area) ? esc.area : 'OTRAS';
+      const grp = areaGroupMap.get(aKey) || { area: aKey, total: 0, regularizados: 0, escuelas: [] };
+      grp.total += esc.total;
+      grp.regularizados += esc.regularizados;
+      grp.escuelas.push(esc);
+      areaGroupMap.set(aKey, grp);
+    });
+    const byAreaGroups = Array.from(areaGroupMap.values()).sort((a, b) => {
+      const ia = areaOrder.indexOf(a.area);
+      const ib = areaOrder.indexOf(b.area);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+
     // Por operador (de los regularizados de este proceso)
     const opMap = new Map<string, { operador: string; count: number; mesas: Set<string> }>();
     processEntrants.forEach((e) => {
@@ -282,15 +310,24 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
     });
     const byOperador = Array.from(opMap.values()).sort((a, b) => b.count - a.count);
 
-    return { total, regularizados, faltantes, pct, byModalidad, byEscuela, byOperador };
+    return { total, regularizados, faltantes, pct, byModalidad, byEscuela, byAreaGroups, byOperador };
   }, [processEntrants, filterModalidad, filterArea, schoolSearch]);
 
   // 4. Generador de Planilla Oficial Art. 74 (incluyendo NO REGULARIZÓ)
-  const handleDownloadOfficialPlanilla = async (targetModalidad?: string, targetCarrera?: string) => {
+  const handleDownloadOfficialPlanilla = async (
+    targetModalidad?: string,
+    targetCarrera?: string,
+    targetArea?: string
+  ) => {
     const subset = processEntrants.filter((e) => {
       if (targetModalidad && targetModalidad !== 'Todas' && e.modalidad !== targetModalidad) return false;
       if (targetCarrera && e.carrera !== targetCarrera) return false;
-      if (!targetCarrera && filterArea !== 'Todas' && (e.area || '') !== filterArea) return false;
+      if (targetArea && targetArea !== 'Todas') {
+        const eArea = ['A', 'B', 'C', 'D'].includes(e.area || '') ? e.area : 'OTRAS';
+        if (eArea !== targetArea) return false;
+      } else if (!targetCarrera && filterArea !== 'Todas' && (e.area || '') !== filterArea) {
+        return false;
+      }
       return true;
     });
 
@@ -349,9 +386,11 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
     try {
       const suffix = targetCarrera
         ? `${selectedProcess}_${targetCarrera}`
-        : targetModalidad && targetModalidad !== 'Todas'
-          ? `${selectedProcess}_${targetModalidad}`
-          : `${selectedProcess}_COMPLETA`;
+        : targetArea && targetArea !== 'Todas'
+          ? `${selectedProcess}_AREA_${targetArea}`
+          : targetModalidad && targetModalidad !== 'Todas'
+            ? `${selectedProcess}_${targetModalidad}`
+            : `${selectedProcess}_COMPLETA`;
 
       await exportOfficialRegularizacionPlanillaPdf(sections, {
         operadorNombre: user.name,
@@ -603,12 +642,17 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
               </div>
             </div>
 
-            {/* Escuelas Profesionales */}
+            {/* Escuelas Profesionales — Divididas por Áreas (A, B, C, D) */}
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
               <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">
-                  Avance por Escuela Profesional ({stats.byEscuela.length})
-                </h3>
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">
+                    Avance por Escuelas dividido por Áreas ({stats.byEscuela.length})
+                  </h3>
+                  <p className="text-[10px] font-bold text-slate-500">
+                    Agrupado por Área A, B, C y D • Descarga directa de Planilla Art. 74 por Área o Escuela
+                  </p>
+                </div>
                 <div className="flex items-center gap-1.5">
                   <select
                     value={filterArea}
@@ -631,57 +675,112 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                 </div>
               </div>
 
-              <div className="overflow-y-auto max-h-[520px]">
-                <table className="w-full text-left border-collapse">
-                  <thead className="bg-slate-50 border-b border-slate-200 sticky top-0 text-[10px] font-black uppercase text-slate-500">
-                    <tr>
-                      <th className="py-2.5 px-3">Escuela Profesional</th>
-                      <th className="py-2.5 px-2 text-center">Área</th>
-                      <th className="py-2.5 px-2 text-center">Avance</th>
-                      <th className="py-2.5 px-2 text-center">Faltan</th>
-                      <th className="py-2.5 px-3 text-right">Planilla</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {stats.byEscuela.map((esc) => {
-                      const pct = esc.total > 0 ? Math.round((esc.regularizados / esc.total) * 100) : 0;
-                      const faltan = esc.total - esc.regularizados;
-                      return (
-                        <tr key={esc.carrera} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3">
-                            <p className="font-black text-slate-900 uppercase">{esc.carrera}</p>
-                            <div className="mt-1 h-1.5 w-32 rounded-full bg-slate-200 overflow-hidden">
-                              <div className="h-full bg-emerald-600" style={{ width: `${pct}%` }} />
+              <div className="overflow-y-auto max-h-[560px] p-3 space-y-4">
+                {loading ? (
+                  <p className="p-6 text-center text-xs font-bold text-slate-400">Cargando escuelas por áreas...</p>
+                ) : stats.byAreaGroups.length === 0 ? (
+                  <p className="p-6 text-center text-xs font-bold text-slate-400">
+                    Sin escuelas para los filtros seleccionados.
+                  </p>
+                ) : (
+                  stats.byAreaGroups.map((grp) => {
+                    const areaPct = grp.total > 0 ? Math.round((grp.regularizados / grp.total) * 100) : 0;
+                    const areaFaltan = grp.total - grp.regularizados;
+                    const areaTheme: Record<string, string> = {
+                      A: 'bg-sky-900 text-white border-sky-800',
+                      B: 'bg-emerald-900 text-white border-emerald-800',
+                      C: 'bg-amber-900 text-white border-amber-800',
+                      D: 'bg-violet-900 text-white border-violet-800',
+                      OTRAS: 'bg-slate-800 text-white border-slate-700',
+                    };
+                    const areaTitles: Record<string, string> = {
+                      A: 'ÁREA A — Ingenierías y Ciencias Exactas',
+                      B: 'ÁREA B — Ciencias de la Salud y Biología',
+                      C: 'ÁREA C — Ciencias Empresariales y Económicas',
+                      D: 'ÁREA D — Ciencias Sociales y Humanidades',
+                      OTRAS: 'SIN ÁREA ASIGNADA',
+                    };
+
+                    return (
+                      <div
+                        key={grp.area}
+                        className="rounded-xl border border-slate-200 overflow-hidden shadow-xs"
+                      >
+                        {/* Cabecera de Área */}
+                        <div
+                          className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 ${
+                            areaTheme[grp.area] || areaTheme.OTRAS
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-black uppercase tracking-wide">
+                              {areaTitles[grp.area] || `ÁREA ${grp.area}`}
                             </div>
-                          </td>
-                          <td className="py-2.5 px-2 text-center">
-                            <span className="px-2 py-0.5 rounded bg-slate-100 font-black text-[10px] text-slate-700">
-                              {esc.area}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-2 text-center font-black text-emerald-700">
-                            {esc.regularizados}/{esc.total} ({pct}%)
-                          </td>
-                          <td className="py-2.5 px-2 text-center font-black text-rose-600">
-                            {faltan}
-                          </td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              type="button"
-                              disabled={exportingPdf}
-                              onClick={() => handleDownloadOfficialPlanilla(filterModalidad, esc.carrera)}
-                              className="px-2.5 py-1 rounded-lg bg-[#7B1523] hover:bg-red-900 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
-                              title="Descargar Planilla Oficial Art. 74 de esta escuela"
-                            >
-                              <span className="material-symbols-outlined text-[14px]">picture_as_pdf</span>
-                              PDF
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            <div className="text-[10px] font-bold opacity-90">
+                              {grp.escuelas.length} escuela(s) • {grp.regularizados}/{grp.total} regularizados ({areaPct}%) • Faltan {areaFaltan}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={exportingPdf}
+                            onClick={() => handleDownloadOfficialPlanilla(filterModalidad, undefined, grp.area)}
+                            className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] font-black uppercase inline-flex items-center gap-1 border border-white/20"
+                            title={`Descargar Planilla Oficial Art. 74 de toda el Área ${grp.area}`}
+                          >
+                            <span className="material-symbols-outlined text-[14px]">picture_as_pdf</span>
+                            PDF Área {grp.area}
+                          </button>
+                        </div>
+
+                        {/* Tabla de escuelas de esta Área */}
+                        <table className="w-full text-left border-collapse">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500">
+                            <tr>
+                              <th className="py-2 px-3">Escuela Profesional</th>
+                              <th className="py-2 px-2 text-center">Avance</th>
+                              <th className="py-2 px-2 text-center">Faltan</th>
+                              <th className="py-2 px-3 text-right">Planilla</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-xs bg-white">
+                            {grp.escuelas.map((esc) => {
+                              const pct = esc.total > 0 ? Math.round((esc.regularizados / esc.total) * 100) : 0;
+                              const faltan = esc.total - esc.regularizados;
+                              return (
+                                <tr key={esc.carrera} className="hover:bg-slate-50">
+                                  <td className="py-2 px-3">
+                                    <p className="font-black text-slate-900 uppercase">{esc.carrera}</p>
+                                    <div className="mt-1 h-1.5 w-32 rounded-full bg-slate-200 overflow-hidden">
+                                      <div className="h-full bg-emerald-600" style={{ width: `${pct}%` }} />
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-2 text-center font-black text-emerald-700">
+                                    {esc.regularizados}/{esc.total} ({pct}%)
+                                  </td>
+                                  <td className="py-2 px-2 text-center font-black text-rose-600">
+                                    {faltan}
+                                  </td>
+                                  <td className="py-2 px-3 text-right">
+                                    <button
+                                      type="button"
+                                      disabled={exportingPdf}
+                                      onClick={() => handleDownloadOfficialPlanilla(filterModalidad, esc.carrera)}
+                                      className="px-2.5 py-1 rounded-lg bg-[#7B1523] hover:bg-red-900 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                                      title="Descargar Planilla Oficial Art. 74 de esta escuela"
+                                    >
+                                      <span className="material-symbols-outlined text-[14px]">picture_as_pdf</span>
+                                      PDF
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>
@@ -787,22 +886,36 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                       </td>
                       <td className="py-2 px-3 text-center">
                         {rec.firma_url ? (
-                          <img
-                            src={rec.firma_url}
-                            alt="Firma"
-                            className="h-10 max-w-[88px] mx-auto object-contain bg-white border border-slate-200 rounded p-0.5"
-                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewMedia({
+                                title: `Firma — ${rec.nombres_apellidos} (${rec.dni})`,
+                                url: rec.firma_url!,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black uppercase"
+                          >
+                            ✓ Ver
+                          </button>
                         ) : (
                           <span className="text-[10px] text-slate-400">—</span>
                         )}
                       </td>
                       <td className="py-2 px-3 text-center">
                         {rec.huella_url ? (
-                          <img
-                            src={rec.huella_url}
-                            alt="Huella"
-                            className="h-10 w-8 mx-auto object-contain bg-white border border-slate-200 rounded p-0.5"
-                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewMedia({
+                                title: `Huella — ${rec.nombres_apellidos} (${rec.dni})`,
+                                url: rec.huella_url!,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black uppercase"
+                          >
+                            ✓ Ver
+                          </button>
                         ) : (
                           <span className="text-[10px] text-slate-400">—</span>
                         )}
@@ -814,13 +927,13 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                             onClick={() => onReprintTicket(rec, 'both')}
                             className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase"
                           >
-                            2x 80mm
+                            {rec.anula_ingresos_previos ? '3x 80mm' : '2x 80mm'}
                           </button>
                           <button
                             type="button"
                             onClick={() => onReprintTicket(rec, 'caratula')}
                             className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-black uppercase"
-                            title="Solo Carátula (Barras)"
+                            title="Solo Resumen para Documentos (Barras)"
                           >
                             <span className="material-symbols-outlined text-[13px]">barcode</span>
                           </button>
@@ -830,6 +943,36 @@ export const RegularizationAdminDashboard: React.FC<RegularizationAdminDashboard
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewMedia && (
+        <div
+          className="fixed inset-0 z-[130] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewMedia(null)}
+        >
+          <div
+            className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <h3 className="text-xs font-black uppercase truncate">{previewMedia.title}</h3>
+              <button
+                type="button"
+                onClick={() => setPreviewMedia(null)}
+                className="size-8 rounded-full hover:bg-white/10 flex items-center justify-center shrink-0"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="p-6 bg-slate-50 flex items-center justify-center">
+              <img
+                src={previewMedia.url}
+                alt={previewMedia.title}
+                className="max-h-72 object-contain bg-white border border-slate-200 rounded-xl p-2 shadow-sm"
+              />
             </div>
           </div>
         </div>
