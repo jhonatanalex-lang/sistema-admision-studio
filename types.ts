@@ -1,11 +1,15 @@
 
 export interface User {
   id: string;
+  dni?: string;
   name: string;
   email: string;
   role: 'Administrador' | 'Director' | 'Operador';
   avatar?: string;
   permissions?: string[];
+  archivado?: boolean | null;
+  archivado_at?: string | null;
+  archivado_motivo?: string | null;
 }
 
 // Added missing interface for ChatBot

@@ -837,7 +837,7 @@ async function startServer() {
 
       const { data, error } = await supabase
         .from('usuarios')
-        .select('id, dni, name, role, permissions, created_at, password')
+        .select('*')
         .order('name', { ascending: true });
 
       if (error) throw error;
@@ -848,26 +848,34 @@ async function startServer() {
     }
   });
 
-  // --- 5c. UPDATE USER PROFILE ENDPOINT ---
+  // --- 5c. UPDATE USER PROFILE ENDPOINT (or archive toggle) ---
   app.post("/api/update-user", async (req, res) => {
     try {
-      const { id, dni, name, role, permissions } = req.body;
-      if (!id || !dni || !name || !role) {
-        return res.status(400).json({ error: "Faltan datos obligatorios." });
+      const { id, dni, name, role, permissions, archivado, archivado_at, archivado_motivo } = req.body;
+      if (!id) {
+        return res.status(400).json({ error: "ID de usuario requerido." });
       }
 
       const supabaseUrl = process.env.VITE_SUPABASE_URL || "https://emxzawrphiwpxkxnjhsq.supabase.co"; 
       const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
       const supabase = createClient(supabaseUrl, supabaseKey);
 
+      const updateData: Record<string, any> = {};
+      if (dni !== undefined) updateData.dni = String(dni).trim();
+      if (name !== undefined) updateData.name = String(name).trim();
+      if (role !== undefined) {
+        updateData.role = role;
+        updateData.permissions = role === 'Operador' ? permissions : null;
+      }
+      if (typeof archivado === 'boolean') {
+        updateData.archivado = archivado;
+        updateData.archivado_at = archivado_at ?? (archivado ? new Date().toISOString() : null);
+        updateData.archivado_motivo = archivado ? (archivado_motivo || null) : null;
+      }
+
       const { error: dbError } = await supabase
         .from('usuarios')
-        .update({
-          dni: String(dni).trim(),
-          name: String(name).trim(),
-          role: role,
-          permissions: role === 'Operador' ? permissions : null
-        })
+        .update(updateData)
         .eq('id', id);
 
       if (dbError) {

@@ -333,7 +333,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, notify }) => {
         return users;
       }
       // 2. Direct Supabase query as fallback
-      const { data } = await supabase.from('usuarios').select('id, name, dni').order('name');
+      const { data } = await supabase.from('usuarios').select('id, name, dni, archivado').order('name');
       const finalUsers = data || [];
       setAllUsers(finalUsers);
       return finalUsers;
@@ -451,7 +451,7 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, notify }) => {
       if (!userData) {
         const { data } = await supabase
           .from('usuarios')
-          .select('id, name')
+          .select('id, name, archivado')
           .eq('dni', cleanDni)
           .maybeSingle();
         userData = data as any;
@@ -459,6 +459,12 @@ export const Attendance: React.FC<AttendanceProps> = ({ user, notify }) => {
 
       if (!userData) {
         notify('DNI no registrado en el sistema de usuarios.', 'error');
+        setDniInput('');
+        return;
+      }
+
+      if (userData.archivado === true) {
+        notify(`El usuario ${userData.name || cleanDni} está archivado/inactivo. Reactívelo en Configuraciones para registrar asistencia.`, 'warning');
         setDniInput('');
         return;
       }

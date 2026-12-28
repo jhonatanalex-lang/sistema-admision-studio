@@ -392,10 +392,17 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
     try {
       const { data, error } = await supabase
         .from('usuarios')
-        .select('id, name, role, dni');
+        .select('id, name, role, dni, archivado');
       if (!error && data && data.length > 0) {
-        setOperators(data);
+        setOperators(data.filter((u: any) => !u.archivado));
         return;
+      }
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        const { data: fb } = await supabase.from('usuarios').select('id, name, role, dni');
+        if (fb && fb.length > 0) {
+          setOperators(fb);
+          return;
+        }
       }
 
       // Fallback al endpoint del servidor
@@ -403,7 +410,7 @@ export const IncomingFiles: React.FC<IncomingFilesProps> = ({ user, notify }) =>
       if (res.ok) {
         const serverData = await res.json();
         if (Array.isArray(serverData) && serverData.length > 0) {
-          setOperators(serverData);
+          setOperators(serverData.filter((u: any) => !u.archivado));
         }
       }
     } catch (err) {

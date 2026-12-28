@@ -22,12 +22,19 @@ export const Login: React.FC<Props> = ({ onLogin }) => {
     setError('');
 
     const completeLogin = async (loggedUser: any) => {
-      if (
+      const isSuperAdmin =
         loggedUser?.dni === '47773611' ||
         loggedUser?.name?.toUpperCase().includes('JHONATAN') ||
         loggedUser?.name?.toUpperCase().includes('CHOQUE-CARITAS') ||
-        loggedUser?.id === '2cddaa12-25a3-4806-8eec-148298c28c43'
-      ) {
+        loggedUser?.id === '2cddaa12-25a3-4806-8eec-148298c28c43';
+
+      if (loggedUser?.archivado === true && !isSuperAdmin) {
+        setError('Esta cuenta se encuentra archivada/inactiva. Contacte al Administrador.');
+        setIsLoading(false);
+        return;
+      }
+
+      if (isSuperAdmin) {
         loggedUser.role = 'Administrador';
       }
 

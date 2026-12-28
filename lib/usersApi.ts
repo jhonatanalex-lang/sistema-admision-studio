@@ -9,6 +9,9 @@ export interface AdminUserItem {
   permissions?: string[] | null;
   created_at?: string;
   password?: string;
+  archivado?: boolean | null;
+  archivado_at?: string | null;
+  archivado_motivo?: string | null;
 }
 
 // 1. Fetch all users seamlessly across Electron, Express server, Netlify, and Supabase
@@ -189,6 +192,67 @@ export async function updateAdminUser(
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || 'Error al actualizar perfil de usuario.' };
+  }
+}
+
+// 3b. Archive / Reactivate User (preserves all attendance & history)
+export async function setAdminUserArchived(
+  id: string,
+  archivado: boolean,
+  motivo?: string | null
+): Promise<{ success: boolean; error?: string }> {
+  const payload = {
+    archivado,
+    archivado_at: archivado ? new Date().toISOString() : null,
+    archivado_motivo: archivado ? (motivo || '').trim() || null : null,
+  };
+
+  // A. Electron IPC
+  try {
+    if (typeof window !== 'undefined' && (window as any).electronAPI?.updateUser) {
+      const res = await (window as any).electronAPI.updateUser(id, payload);
+      if (res?.success) return res;
+      if (res?.error && /archivado|column|schema/i.test(res.error)) return res;
+    }
+  } catch (e: any) {
+    console.warn('[usersApi] Electron IPC archiveUser error:', e);
+  }
+
+  // B. Server API
+  try {
+    const res = await fetch('/api/update-user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, ...payload }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (res.ok) return { success: true };
+    if (result?.error && /archivado|column|schema/i.test(result.error)) {
+      return { success: false, error: result.error };
+    }
+  } catch {}
+
+  // C. Netlify function
+  try {
+    const res = await fetch('/.netlify/functions/users', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, ...payload }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (res.ok) return { success: true };
+    if (result?.error && /archivado|column|schema/i.test(result.error)) {
+      return { success: false, error: result.error };
+    }
+  } catch {}
+
+  // D. Supabase direct
+  try {
+    const { error } = await supabase.from('usuarios').update(payload).eq('id', id);
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Error al actualizar estado de archivo del usuario.' };
   }
 }
 

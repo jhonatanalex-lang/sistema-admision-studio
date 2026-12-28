@@ -26,7 +26,7 @@ export const handler = async (event: any) => {
     if (event.httpMethod === 'GET') {
       const { data, error } = await adminSupabase
         .from('usuarios')
-        .select('id, dni, name, role, permissions, created_at, password')
+        .select('*')
         .order('name', { ascending: true });
 
       if (error) throw error;
@@ -86,19 +86,31 @@ export const handler = async (event: any) => {
       return { statusCode: 200, headers, body: JSON.stringify({ success: true, userId }) };
     }
 
-    // 3. PUT: Update user
+    // 3. PUT: Update user (full profile or archive toggle)
     if (event.httpMethod === 'PUT') {
-      const { id, dni, name, role, permissions } = JSON.parse(event.body || '{}');
-      if (!id || !dni || !name || !role) {
-        return { statusCode: 400, headers, body: JSON.stringify({ error: 'Faltan datos obligatorios' }) };
+      const { id, dni, name, role, permissions, archivado, archivado_at, archivado_motivo } = JSON.parse(event.body || '{}');
+      if (!id) {
+        return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID requerido' }) };
       }
 
-      const { error } = await adminSupabase.from('usuarios').update({
-        dni: String(dni).trim(),
-        name: String(name).trim(),
-        role,
-        permissions: role === 'Operador' ? permissions : null
-      }).eq('id', id);
+      const updateData: Record<string, any> = {};
+      if (dni !== undefined) updateData.dni = String(dni).trim();
+      if (name !== undefined) updateData.name = String(name).trim();
+      if (role !== undefined) {
+        updateData.role = role;
+        updateData.permissions = role === 'Operador' ? permissions : null;
+      }
+      if (typeof archivado === 'boolean') {
+        updateData.archivado = archivado;
+        updateData.archivado_at = archivado_at ?? (archivado ? new Date().toISOString() : null);
+        updateData.archivado_motivo = archivado ? (archivado_motivo || null) : null;
+      }
+
+      if (Object.keys(updateData).length === 0) {
+        return { statusCode: 400, headers, body: JSON.stringify({ error: 'No hay campos para actualizar' }) };
+      }
+
+      const { error } = await adminSupabase.from('usuarios').update(updateData).eq('id', id);
 
       if (error) throw error;
       return { statusCode: 200, headers, body: JSON.stringify({ success: true }) };

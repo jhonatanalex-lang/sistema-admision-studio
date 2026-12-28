@@ -1,5 +1,4 @@
-
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { User } from '../types';
 import { DataImport } from '../components/DataImport';
@@ -8,62 +7,133 @@ import {
   getAllUsers,
   createAdminUser,
   updateAdminUser,
+  setAdminUserArchived,
   deleteAdminUser,
   updateAdminUserPassword,
   AdminUserItem,
 } from '../lib/usersApi';
 import { logSecurityAction } from '../lib/auditLogger';
 
-export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'success'|'error'|'warning') => void }> = ({ user, notify }) => {
+interface PermissionItem {
+  id: string;
+  label: string;
+  group: 'admision' | 'tramite' | 'control' | 'gestion';
+}
+
+const AVAILABLE_PERMISSIONS: PermissionItem[] = [
+  // Admisión y Regularización
+  { id: 'view_regularizacion', label: 'Regularización de Información y Documentos', group: 'admision' },
+  { id: 'view_busqueda', label: 'Búsqueda de Estudiante', group: 'admision' },
+  { id: 'view_adjudicaciones', label: 'Adjudicaciones', group: 'admision' },
+  { id: 'view_pre_review', label: 'Pre-revisión de Postulantes', group: 'admision' },
+  { id: 'view_cuadro_vacantes', label: 'Cuadro de Vacantes', group: 'admision' },
+  { id: 'view_vacancy_evolution', label: 'Evolución de Vacantes', group: 'admision' },
+  { id: 'view_control_ingreso', label: 'Control de Ingreso (Simulacro / Kiosko)', group: 'admision' },
+  { id: 'view_reporte_ingresantes', label: 'Reporte Oficial de Ingresantes', group: 'admision' },
+  // Trámite Documentario
+  { id: 'view_expedientes', label: 'Expedientes (Entrantes/Salida)', group: 'tramite' },
+  { id: 'view_transferencias', label: 'Transferencias y Devoluciones', group: 'tramite' },
+  { id: 'view_renuncias', label: 'Trámite de Renuncias', group: 'tramite' },
+  { id: 'view_reserva', label: 'Reserva de Vacantes', group: 'tramite' },
+  { id: 'view_plantillas', label: 'Gestión de Plantillas', group: 'tramite' },
+  { id: 'view_resoluciones', label: 'Resoluciones', group: 'tramite' },
+  { id: 'view_actas', label: 'Actas de Sesión', group: 'tramite' },
+  // Control, Asistencia y Logística
+  { id: 'view_asistencia', label: 'Control de Asistencia', group: 'control' },
+  { id: 'view_personal', label: 'Gestión de Personal', group: 'control' },
+  { id: 'manage_sorteo_asistencia', label: 'Personal Sorteado: Reportes y Regularización', group: 'control' },
+  { id: 'view_prestamos', label: 'Préstamo de Bienes', group: 'control' },
+  { id: 'view_agenda', label: 'Agenda de Eventos', group: 'control' },
+  { id: 'view_charlas_colegios', label: 'Charlas y Citas de Colegios', group: 'control' },
+  // Gestión y Administración
+  { id: 'view_orientacion', label: 'Marketing y Prospectos', group: 'gestion' },
+  { id: 'view_presupuesto', label: 'Presupuesto de Examen', group: 'gestion' },
+  { id: 'upload_csv', label: 'Cargar Archivos CSV / Padrones', group: 'gestion' },
+  { id: 'view_auditoria', label: 'Auditoría y Logs', group: 'gestion' },
+];
+
+const PERMISSION_GROUPS: Array<{ id: PermissionItem['group']; title: string; icon: string }> = [
+  { id: 'admision', title: 'Admisión y Regularización', icon: 'how_to_reg' },
+  { id: 'tramite', title: 'Trámite Documentario', icon: 'folder_open' },
+  { id: 'control', title: 'Control, Asistencia y Logística', icon: 'badge' },
+  { id: 'gestion', title: 'Gestión, Padrones y Auditoría', icon: 'analytics' },
+];
+
+const PERMISSION_PRESETS: Array<{ label: string; icon: string; perms: string[] }> = [
+  {
+    label: 'Regularización',
+    icon: 'how_to_reg',
+    perms: ['view_regularizacion', 'view_busqueda'],
+  },
+  {
+    label: 'Mesa de Partes',
+    icon: 'inbox',
+    perms: ['view_expedientes', 'view_busqueda', 'view_plantillas', 'view_resoluciones'],
+  },
+  {
+    label: 'Adjudicación / Kiosko',
+    icon: 'gavel',
+    perms: ['view_adjudicaciones', 'view_control_ingreso', 'view_pre_review', 'view_cuadro_vacantes'],
+  },
+];
+
+const ARCHIVE_REASON_PRESETS = [
+  'Fin de turno Regularización 2027-I',
+  'Fin de contrato / apoyo temporal',
+  'Cambio de área u oficina',
+  'Inactivo temporalmente',
+];
+
+const PERM_LABEL_MAP = new Map(AVAILABLE_PERMISSIONS.map((p) => [p.id, p.label]));
+
+const SQL_ARCHIVE_MIGRATION = `-- Habilitar archivo seguro de usuarios (conserva historial de asistencia y regularizaciones)
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS archivado boolean DEFAULT false;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS archivado_at timestamptz;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS archivado_motivo text;
+CREATE INDEX IF NOT EXISTS idx_usuarios_archivado ON public.usuarios(archivado);
+NOTIFY pgrst, 'reload schema';`;
+
+export const Settings: React.FC<{
+  user: User;
+  notify?: (msg: string, type?: 'success' | 'error' | 'warning') => void;
+}> = ({ user, notify }) => {
   const [users, setUsers] = useState<AdminUserItem[]>([]);
-  const [userSearch, setUserSearch] = useState('');
   const [loading, setLoading] = useState(true);
+
+  // Filtros y pestaña Activos / Archivados
+  const [statusTab, setStatusTab] = useState<'activos' | 'archivados'>('activos');
+  const [roleFilter, setRoleFilter] = useState<'Todos' | 'Administrador' | 'Director' | 'Operador'>('Todos');
+  const [userSearch, setUserSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  // Modal Crear / Editar Usuario
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isRestoring, setIsRestoring] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
-
-  // Form State
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dni, setDni] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [lookingUpDni, setLookingUpDni] = useState(false);
   const [role, setRole] = useState<'Administrador' | 'Director' | 'Operador'>('Operador');
   const [permissions, setPermissions] = useState<string[]>([]);
 
-  // Available Permissions
-  const availablePermissions = [
-    { id: 'view_expedientes', label: 'Expedientes (Entrantes/Salida)' },
-    { id: 'manage_sorteo_asistencia', label: 'Personal Sorteado: Reportes y Regularización' },
-    { id: 'view_transferencias', label: 'Transferencias y Devoluciones' },
-    { id: 'view_renuncias', label: 'Trámite de Renuncias' },
-    { id: 'view_reserva', label: 'Reserva de Vacantes' },
-    { id: 'view_cuadro_vacantes', label: 'Cuadro de Vacantes' },
-    { id: 'view_busqueda', label: 'Búsqueda de Estudiante' },
-    { id: 'view_orientacion', label: 'Marketing y Prospectos' },
-    { id: 'view_plantillas', label: 'Gestión de Plantillas' },
-    { id: 'view_resoluciones', label: 'Resoluciones' },
-    { id: 'view_actas', label: 'Actas de Sesión' },
-    { id: 'view_asistencia', label: 'Control de Asistencia' },
-    { id: 'view_control_ingreso', label: 'Control de Ingreso (Simulacro / Kiosko)' },
-    { id: 'view_prestamos', label: 'Préstamo de Bienes' },
-    { id: 'view_agenda', label: 'Agenda de Eventos' },
-    { id: 'view_charlas_colegios', label: 'Charlas y Citas de Colegios' },
-    { id: 'view_auditoria', label: 'Auditoría y Logs' },
-    { id: 'view_adjudicaciones', label: 'Adjudicaciones' },
-    { id: 'view_vacancy_evolution', label: 'Evolución de Vacantes' },
-    { id: 'view_pre_review', label: 'Pre-revisión de Postulantes' },
-    { id: 'view_presupuesto', label: 'Presupuesto de Examen' },
-    { id: 'upload_csv', label: 'Cargar Archivos CSV / Padrones' },
-    { id: 'view_personal', label: 'Gestión de Personal' },
-    { id: 'view_reporte_ingresantes', label: 'Reporte Oficial de Ingresantes' },
-    { id: 'view_regularizacion', label: 'Regularización de Información y Documentos' }
-  ];
+  // Modal Archivar (individual o lote)
+  const [archiveTargets, setArchiveTargets] = useState<AdminUserItem[]>([]);
+  const [archiveReason, setArchiveReason] = useState('');
+  const [isArchiving, setIsArchiving] = useState(false);
+  const [missingArchiveColWarn, setMissingArchiveColWarn] = useState(false);
 
-  // Own Password State
+  // Modal Mi Contraseña (Admin y no-Admin)
+  const [isOwnPwModalOpen, setIsOwnPwModalOpen] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isChangingPassword, setIsChangingPassword] = useState(false);
+
+  // Acordeón Herramientas Técnicas / SQL
+  const [showTechTools, setShowTechTools] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
 
   useEffect(() => {
     if (user.role === 'Administrador') {
@@ -71,9 +141,120 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
     }
   }, [user.role]);
 
+  const isCurrentUser = (u: AdminUserItem) =>
+    u.id === user.id || (Boolean(user.dni) && u.dni?.trim() === user.dni?.trim());
+
+  const fetchUsers = async () => {
+    try {
+      setLoading(true);
+      const data = await getAllUsers();
+      setUsers(data || []);
+      setSelectedIds([]);
+    } catch (err: any) {
+      console.error('Error fetching users:', err);
+      notify?.(`Error al cargar usuarios: ${err.message}`, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Contadores y listas filtradas
+  const activeUsersCount = useMemo(() => users.filter((u) => !u.archivado).length, [users]);
+  const archivedUsersCount = useMemo(() => users.filter((u) => Boolean(u.archivado)).length, [users]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      const isArch = Boolean(u.archivado);
+      if (statusTab === 'activos' && isArch) return false;
+      if (statusTab === 'archivados' && !isArch) return false;
+      if (roleFilter !== 'Todos' && u.role !== roleFilter) return false;
+      if (!q) return true;
+      const permMatch = (u.permissions || []).some((p) =>
+        (PERM_LABEL_MAP.get(p) || p).toLowerCase().includes(q)
+      );
+      return (
+        (u.name || '').toLowerCase().includes(q) ||
+        (u.dni || '').toLowerCase().includes(q) ||
+        (u.role || '').toLowerCase().includes(q) ||
+        (u.archivado_motivo || '').toLowerCase().includes(q) ||
+        permMatch
+      );
+    });
+  }, [users, statusTab, roleFilter, userSearch]);
+
+  // Detectar si el DNI tipeado al crear ya existe (activo o archivado)
+  const existingByTypedDni = useMemo(() => {
+    if (editingId) return null;
+    const clean = dni.trim();
+    if (clean.length < 7) return null;
+    return users.find((u) => (u.dni || '').trim() === clean) || null;
+  }, [editingId, dni, users]);
+
+  const handleLookupNameByDni = async () => {
+    const clean = dni.trim();
+    if (clean.length < 8) {
+      notify?.('Ingrese un DNI de 8 dígitos para buscar.', 'warning');
+      return;
+    }
+    setLookingUpDni(true);
+    try {
+      // 1. Buscar primero en personal_directorio
+      const { data: staff } = await supabase
+        .from('personal_directorio')
+        .select('nombres, apellidos, nombre_completo')
+        .eq('dni', clean)
+        .limit(1);
+
+      if (staff && staff[0]) {
+        const s: any = staff[0];
+        const full =
+          s.nombre_completo ||
+          [s.apellidos, s.nombres].filter(Boolean).join(' ').trim();
+        if (full) {
+          setName(full.toUpperCase());
+          notify?.('Nombre autocompletado desde el directorio de personal.', 'success');
+          return;
+        }
+      }
+
+      // 2. Fallback en participantes
+      const { data: part } = await supabase
+        .from('participantes')
+        .select('NOMBRE')
+        .eq('CODPOSTULANTE', clean)
+        .limit(1);
+      if (part && part[0]?.NOMBRE) {
+        setName(String(part[0].NOMBRE).replace(/-/g, ' ').trim().toUpperCase());
+        notify?.('Nombre encontrado en el padrón histórico.', 'success');
+        return;
+      }
+
+      notify?.('No se encontró ese DNI en los registros locales. Puede escribir el nombre manualmente.', 'warning');
+    } catch {
+      notify?.('No se pudo consultar el DNI. Escriba el nombre manualmente.', 'warning');
+    } finally {
+      setLookingUpDni(false);
+    }
+  };
+
+  const generateQuickPassword = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    let out = 'Adm';
+    for (let i = 0; i < 5; i++) {
+      out += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    setPassword(out);
+    setShowPassword(true);
+  };
+
   const handleChangeOwnPassword = async () => {
     if (!newPassword || !confirmPassword) {
       notify?.('Por favor complete ambos campos.', 'warning');
+      return;
+    }
+    if (newPassword.trim().length < 4) {
+      notify?.('La contraseña debe tener al menos 4 caracteres.', 'warning');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -86,10 +267,10 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
       if (!res.success) {
         throw new Error(res.error || 'Error al actualizar contraseña.');
       }
-
       notify?.('Contraseña actualizada exitosamente.', 'success');
       setNewPassword('');
       setConfirmPassword('');
+      setIsOwnPwModalOpen(false);
     } catch (err: any) {
       notify?.(`Error al cambiar contraseña: ${err.message}`, 'error');
     } finally {
@@ -97,22 +278,18 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
     }
   };
 
-  const fetchUsers = async () => {
-    try {
-      setLoading(true);
-      const data = await getAllUsers();
-      setUsers(data || []);
-    } catch (err: any) {
-      console.error('Error fetching users:', err);
-      notify?.(`Error al cargar usuarios: ${err.message}`, 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleSaveUser = async () => {
-    if (!dni || !name || (!editingId && !password)) {
+    if (!dni.trim() || !name.trim() || (!editingId && !password.trim())) {
       notify?.('Por favor complete todos los campos obligatorios.', 'warning');
+      return;
+    }
+    if (!editingId && existingByTypedDni) {
+      notify?.(
+        existingByTypedDni.archivado
+          ? 'Ese DNI ya existe en Archivados. Use el botón "Reactivar cuenta existente" para conservar su historial.'
+          : 'Ya existe un usuario activo con ese DNI.',
+        'warning'
+      );
       return;
     }
 
@@ -120,20 +297,20 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
     setDbError(null);
     try {
       if (editingId) {
-        // Update user profile
+        const editingSelf = editingId === user.id;
+        const safeRole = editingSelf ? 'Administrador' : role;
         const updateRes = await updateAdminUser(editingId, {
           dni: dni.trim(),
           name: name.trim(),
-          role: role,
-          permissions: role === 'Operador' ? permissions : null
+          role: safeRole,
+          permissions: safeRole === 'Operador' ? permissions : null,
         });
 
         if (!updateRes.success) {
           throw new Error(updateRes.error || 'Error al actualizar usuario.');
         }
 
-        // If password was provided, update it via our secure API
-        if (password) {
+        if (password.trim()) {
           const pwRes = await updateAdminUserPassword(editingId, password.trim());
           if (!pwRes.success) {
             throw new Error(pwRes.error || 'Error al actualizar contraseña.');
@@ -141,16 +318,19 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
         }
 
         try {
-          await logSecurityAction('Actualizó perfil y permisos', name.trim(), `Rol: ${role}, DNI: ${dni.trim()}${password ? ' (con cambio de clave)' : ''}`);
-        } catch (e) {}
+          await logSecurityAction(
+            'Actualizó perfil y permisos',
+            name.trim(),
+            `Rol: ${safeRole}, DNI: ${dni.trim()}${password.trim() ? ' (con cambio de clave)' : ''}`
+          );
+        } catch {}
       } else {
-        // Create new user using secure API
         const createRes = await createAdminUser({
           dni: dni.trim(),
           password: password.trim(),
           name: name.trim(),
           role,
-          permissions: role === 'Operador' ? permissions : null
+          permissions: role === 'Operador' ? permissions : null,
         });
 
         if (!createRes.success) {
@@ -159,7 +339,7 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
 
         try {
           await logSecurityAction('Creó nuevo operador/usuario', name.trim(), `Rol: ${role}, DNI: ${dni.trim()}`);
-        } catch (e) {}
+        } catch {}
       }
 
       setIsModalOpen(false);
@@ -168,8 +348,8 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
       notify?.('Usuario guardado exitosamente.', 'success');
     } catch (err: any) {
       if (err.message?.includes('permissions') || err.code === 'PGRST204') {
-        setDbError('La columna "permissions" no existe en la tabla "usuarios". Por favor, actualiza la base de datos usando el script SQL en la pestaña "Base de Datos".');
-        notify?.('Error de base de datos. Revisa el mensaje arriba.', 'error');
+        setDbError('Falta alguna columna en la tabla "usuarios". Revise el script SQL en Herramientas Técnicas.');
+        notify?.('Error de base de datos. Revisa el mensaje en el formulario.', 'error');
       } else {
         notify?.(`Error al guardar usuario: ${err.message}`, 'error');
       }
@@ -178,85 +358,112 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
     }
   };
 
-  const runMigration = async (sqlText: string) => {
-    if (!window.confirm('¿Ejecutar este script en el servidor?')) return;
-    setIsRestoring(true);
+  const handleConfirmArchive = async () => {
+    if (archiveTargets.length === 0) return;
+    setIsArchiving(true);
     try {
-      const { error } = await supabase.rpc('execute_sql', { sql_query: sqlText });
-      
-      if (error) {
-        if (error.message.includes('No function matches') || error.message.includes('execute_sql does not exist')) {
-          notify?.('No se puede ejecutar desde aquí porque Supabase no tiene la función RPC "execute_sql" habilitada por razones de seguridad. Usa el botón "Copiar" y pégalo en el SQL Editor de Supabase (https://supabase.com/dashboard).', 'error');
-        } else {
-          throw error;
+      let okCount = 0;
+      for (const target of archiveTargets) {
+        if (isCurrentUser(target)) continue;
+        const res = await setAdminUserArchived(target.id, true, archiveReason);
+        if (!res.success) {
+          if (/archivado|column|schema|42703|PGRST204/i.test(res.error || '')) {
+            setMissingArchiveColWarn(true);
+            throw new Error(
+              'Faltan las columnas de archivo en la tabla usuarios. Ejecute las 5 líneas SQL en Supabase (ver alerta arriba).'
+            );
+          }
+          throw new Error(res.error || `Error archivando a ${target.name}`);
         }
-      } else {
-        notify?.('Script ejecutado con éxito.', 'success');
+        okCount++;
+        try {
+          await logSecurityAction(
+            'Archivó usuario del sistema',
+            target.name,
+            `DNI: ${target.dni}${archiveReason.trim() ? ` • Motivo: ${archiveReason.trim()}` : ''}`
+          );
+        } catch {}
       }
+
+      setArchiveTargets([]);
+      setArchiveReason('');
+      setSelectedIds([]);
+      await fetchUsers();
+      notify?.(
+        okCount === 1
+          ? 'Usuario archivado. Su historial y asistencias se conservan intactos.'
+          : `${okCount} usuarios archivados correctamente (conservando todo su historial).`,
+        'success'
+      );
     } catch (err: any) {
-      console.error(err);
-      notify?.('Debes ejecutar el script manualmente en Supabase: ' + err.message, 'error');
+      notify?.(err.message || 'Error al archivar usuario.', 'error');
     } finally {
-      setIsRestoring(false);
+      setIsArchiving(false);
     }
   };
 
-  const handleRestoreTemplates = async () => {
-    if (!window.confirm('Esto intentará restaurar las plantillas base en la base de datos. ¿Desea continuar?')) return;
-    
-    setIsRestoring(true);
+  const handleReactivateUsers = async (targets: AdminUserItem[]) => {
+    if (targets.length === 0) return;
+    setIsArchiving(true);
     try {
-      // 1. Check if table exists by trying a simple select
-      const { error: checkError } = await supabase.from('templates').select('id').limit(1);
-      
-      if (checkError && checkError.code === 'PGRST204') {
-        throw new Error("La tabla 'templates' no existe. Por favor, ejecute primero el script SQL en el panel de Supabase para crear la tabla.");
+      let okCount = 0;
+      for (const t of targets) {
+        const res = await setAdminUserArchived(t.id, false, null);
+        if (!res.success) throw new Error(res.error || `Error reactivando a ${t.name}`);
+        okCount++;
+        try {
+          await logSecurityAction('Reactivó usuario archivado', t.name, `DNI: ${t.dni}`);
+        } catch {}
       }
-
-      const baseTemplates = DEFAULT_OFFICIAL_TEMPLATES.map(t => ({
-        name: t.name,
-        description: t.description,
-        category: t.category,
-        thumbnail: t.thumbnail,
-        content: t.content,
-        last_modified: new Date().toLocaleDateString()
-      }));
-
-      const { error } = await supabase.from('templates').insert(baseTemplates);
-      if (error) throw error;
-
-      notify?.('Plantillas restauradas exitosamente.', 'success');
+      setSelectedIds([]);
+      await fetchUsers();
+      notify?.(
+        okCount === 1
+          ? `${targets[0].name} reactivado. Ya puede volver a ingresar con su DNI.`
+          : `${okCount} usuarios reactivados correctamente.`,
+        'success'
+      );
     } catch (err: any) {
-      notify?.(`Error: ${err.message}`, 'error');
+      notify?.(err.message || 'Error al reactivar usuario.', 'error');
     } finally {
-      setIsRestoring(false);
+      setIsArchiving(false);
     }
   };
 
-  const handleDeleteUser = async (id: string) => {
-    if (!window.confirm('¿Está seguro de eliminar este usuario?')) return;
+  const handleDeleteUserPermanently = async (target: AdminUserItem) => {
+    if (isCurrentUser(target)) {
+      notify?.('No puede eliminar su propia cuenta de Administrador.', 'error');
+      return;
+    }
+    const ok1 = window.confirm(
+      `⚠️ ELIMINACIÓN DEFINITIVA\n\n¿Desea eliminar permanentemente a "${target.name}" (DNI ${target.dni})?\n\nADVERTENCIA: Esta acción eliminará también sus registros en la tabla de asistencia (ON DELETE CASCADE). Si desea conservar su historial, déjelo en Archivados.`
+    );
+    if (!ok1) return;
+
     try {
-      const res = await deleteAdminUser(id);
+      const res = await deleteAdminUser(target.id);
       if (!res.success) {
         throw new Error(res.error || 'Error al eliminar usuario');
       }
       fetchUsers();
       try {
-        await logSecurityAction('Eliminó usuario del sistema', id, 'Operador eliminado');
-      } catch (e) {}
-      notify?.('Usuario eliminado exitosamente.', 'success');
+        await logSecurityAction('Eliminó definitivamente usuario', target.name, `DNI: ${target.dni}`);
+      } catch {}
+      notify?.('Usuario eliminado definitivamente.', 'success');
     } catch (err: any) {
       notify?.(`Error al eliminar: ${err.message}`, 'error');
     }
   };
 
-  const openEdit = (user: any) => {
-    setEditingId(user.id);
-    setDni(user.dni);
-    setName(user.name);
-    setRole(user.role);
-    setPermissions(user.permissions || []);
-    setPassword(''); // Don't show password
+  const openEdit = (u: AdminUserItem) => {
+    setEditingId(u.id);
+    setDni(u.dni || '');
+    setName(u.name || '');
+    setRole(u.role);
+    setPermissions(Array.isArray(u.permissions) ? u.permissions : []);
+    setPassword('');
+    setShowPassword(false);
+    setDbError(null);
     setIsModalOpen(true);
   };
 
@@ -265,287 +472,58 @@ export const Settings: React.FC<{ user: User, notify?: (msg: string, type?: 'suc
     setDni('');
     setName('');
     setPassword('');
+    setShowPassword(false);
     setRole('Operador');
     setPermissions([]);
+    setDbError(null);
   };
 
-  const sqlActas = `
--- ACTAS DE SESIONES
-CREATE TABLE IF NOT EXISTS public.actas_sesiones (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  created_at timestamp with time zone DEFAULT now(),
-  numero text,
-  fecha date NOT NULL,
-  titulo text NOT NULL,
-  tipo_sesion text NOT NULL,
-  estado text DEFAULT 'Borrador',
-  contenido_bruto text,
-  contenido_refinado text,
-  archivo_pdf text,
-  firmantes jsonb DEFAULT '[]'::jsonb,
-  created_by uuid REFERENCES auth.users(id)
-);
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
-ALTER TABLE public.actas_sesiones ADD COLUMN IF NOT EXISTS archivo_pdf text;
+  const selectableFiltered = useMemo(
+    () => filteredUsers.filter((u) => !isCurrentUser(u)),
+    [filteredUsers, user.id, user.dni]
+  );
 
-NOTIFY pgrst, 'reload schema';
+  const toggleSelectAll = () => {
+    if (selectableFiltered.length === 0) return;
+    const allSelected = selectableFiltered.every((u) => selectedIds.includes(u.id));
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(selectableFiltered.map((u) => u.id));
+    }
+  };
 
-ALTER TABLE public.actas_sesiones ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permitir select actas" ON public.actas_sesiones;
-CREATE POLICY "Permitir select actas" ON public.actas_sesiones FOR SELECT USING (true);
-DROP POLICY IF EXISTS "Permitir insert actas" ON public.actas_sesiones;
-CREATE POLICY "Permitir insert actas" ON public.actas_sesiones FOR INSERT WITH CHECK (auth.role() = 'authenticated');
-DROP POLICY IF EXISTS "Permitir update actas" ON public.actas_sesiones;
-CREATE POLICY "Permitir update actas" ON public.actas_sesiones FOR UPDATE USING (auth.role() = 'authenticated');
+  const handleRestoreTemplates = async () => {
+    if (!window.confirm('Esto intentará restaurar las plantillas base en la base de datos. ¿Desea continuar?')) return;
+    setIsRestoring(true);
+    try {
+      const { error: checkError } = await supabase.from('templates').select('id').limit(1);
+      if (checkError && checkError.code === 'PGRST204') {
+        throw new Error("La tabla 'templates' no existe en Supabase.");
+      }
+      const baseTemplates = DEFAULT_OFFICIAL_TEMPLATES.map((t) => ({
+        name: t.name,
+        description: t.description,
+        category: t.category,
+        thumbnail: t.thumbnail,
+        content: t.content,
+        last_modified: new Date().toLocaleDateString(),
+      }));
+      const { error } = await supabase.from('templates').insert(baseTemplates);
+      if (error) throw error;
+      notify?.('Plantillas restauradas exitosamente.', 'success');
+    } catch (err: any) {
+      notify?.(`Error: ${err.message}`, 'error');
+    } finally {
+      setIsRestoring(false);
+    }
+  };
 
--- Storage Bucket para actas
-INSERT INTO storage.buckets (id, name, public) VALUES ('documentos', 'documentos', true) ON CONFLICT (id) DO NOTHING;
-DROP POLICY IF EXISTS "Permitir leer documentos" ON storage.objects;
-CREATE POLICY "Permitir leer documentos" ON storage.objects FOR SELECT USING ( bucket_id = 'documentos' );
-DROP POLICY IF EXISTS "Permitir subir documentos" ON storage.objects;
-CREATE POLICY "Permitir subir documentos" ON storage.objects FOR INSERT WITH CHECK ( bucket_id = 'documentos' AND auth.role() = 'authenticated' );
-DROP POLICY IF EXISTS "Permitir actualizar documentos" ON storage.objects;
-CREATE POLICY "Permitir actualizar documentos" ON storage.objects FOR UPDATE USING ( bucket_id = 'documentos' AND auth.role() = 'authenticated' );
-`.trim();
-
-  const sqlUsers = `
--- TABLA DE USUARIOS Y ACCESO
-CREATE TABLE IF NOT EXISTS public.usuarios (
-  id uuid REFERENCES auth.users(id) PRIMARY KEY,
-  created_at timestamp with time zone DEFAULT now(),
-  dni text UNIQUE NOT NULL,
-  password text NOT NULL, -- TODO: deprecate once we confirm all users are properly migrated
-  name text NOT NULL,
-  role text NOT NULL DEFAULT 'Operador', -- Administrador, Director, Operador
-  permissions jsonb -- Array de permisos para Operadores
-);
-
--- Habilitar RLS
-ALTER TABLE public.usuarios ENABLE ROW LEVEL SECURITY;
--- Permitir lectura pública temporalmente para no romper el login de otras apps
-DROP POLICY IF EXISTS "Acceso lectura usuarios" ON public.usuarios;
-CREATE POLICY "Acceso lectura usuarios" ON public.usuarios FOR SELECT USING (true);
-
--- Aquí irían políticas más estrictas para INSERT/UPDATE/DELETE (e.g. solo Admin)
--- Por ahora la aplicación usa la DB con el service role en varios lados o dejamos esto:
-DROP POLICY IF EXISTS "Resto acceso usuarios admin" ON public.usuarios;
-CREATE POLICY "Resto acceso usuarios admin" ON public.usuarios FOR ALL USING (auth.role() = 'authenticated') WITH CHECK (auth.role() = 'authenticated');
-
--- TABLA DE ASISTENCIA
-CREATE TABLE IF NOT EXISTS public.asistencia (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  created_at timestamp with time zone DEFAULT now(),
-  user_id uuid REFERENCES public.usuarios(id) ON DELETE CASCADE,
-  dni text NOT NULL,
-  tipo text NOT NULL, -- INGRESO, SALIDA
-  fecha date NOT NULL DEFAULT CURRENT_DATE,
-  hora time NOT NULL DEFAULT CURRENT_TIME,
-  timestamp timestamp with time zone DEFAULT now()
-);
-
-ALTER TABLE public.asistencia ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Acceso lectura asistencia" ON public.asistencia;
-DROP POLICY IF EXISTS "Acceso total asistencia" ON public.asistencia;
-CREATE POLICY "Acceso total asistencia" ON public.asistencia FOR ALL USING (true) WITH CHECK (true);
-  `.trim();
-
-  const sqlTemplates = `
--- TABLA DE PLANTILLAS (RECREAR)
-CREATE TABLE IF NOT EXISTS public.templates (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  created_at timestamp with time zone DEFAULT now(),
-  name text NOT NULL,
-  description text,
-  category text DEFAULT 'Varios',
-  thumbnail text,
-  content text NOT NULL,
-  last_modified text
-);
-
--- Habilitar RLS
-ALTER TABLE public.templates ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Acceso total plantillas" ON public.templates;
-CREATE POLICY "Acceso total plantillas" ON public.templates FOR ALL USING (true) WITH CHECK (true);
-
--- TABLA DE PROSPECTOS VOCACIONALES
-CREATE TABLE IF NOT EXISTS public.prospectos_vocacionales (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  nombre text NOT NULL,
-  dni text NOT NULL,
-  correo text NOT NULL,
-  celular text,
-  colegio_procedencia text,
-  carrera_interes text,
-  area_interes text,
-  modalidades_interes text[] DEFAULT '{}'::text[],
-  region text,
-  estado_contacto text DEFAULT 'Pendiente',
-  fecha_registro timestamp with time zone DEFAULT now(),
-  suscrito boolean DEFAULT true,
-  resultados_test jsonb DEFAULT '[]'::jsonb
-);
-ALTER TABLE public.prospectos_vocacionales ENABLE ROW LEVEL SECURITY;
--- Mantenemos prospectos abiertos para leer y escribir, pero restringimos el borrado a autenticados
-DROP POLICY IF EXISTS "Acceso total prospectos_vocacionales" ON public.prospectos_vocacionales;
-DROP POLICY IF EXISTS "Permitir SELECT prospectos_vocacionales" ON public.prospectos_vocacionales;
-DROP POLICY IF EXISTS "Permitir INSERT prospectos_vocacionales" ON public.prospectos_vocacionales;
-DROP POLICY IF EXISTS "Permitir UPDATE prospectos_vocacionales" ON public.prospectos_vocacionales;
-DROP POLICY IF EXISTS "Permitir DELETE prospectos_vocacionales" ON public.prospectos_vocacionales;
-
-CREATE POLICY "Permitir SELECT prospectos_vocacionales" ON public.prospectos_vocacionales FOR SELECT USING (true);
-CREATE POLICY "Permitir INSERT prospectos_vocacionales" ON public.prospectos_vocacionales FOR INSERT WITH CHECK (true);
-CREATE POLICY "Permitir UPDATE prospectos_vocacionales" ON public.prospectos_vocacionales FOR UPDATE USING (true);
-CREATE POLICY "Permitir DELETE prospectos_vocacionales" ON public.prospectos_vocacionales FOR DELETE USING (auth.role() = 'authenticated');
-
-
--- INSERTAR PLANTILLAS BASE
-INSERT INTO public.templates (name, description, category, content, thumbnail)
-VALUES 
-('CONSTANCIA DE INGRESO', 'Plantilla oficial con barra lateral roja y marca de agua.', 'Certificados', '
-<div style="width: 100%; height: 100%; border: 1px solid #ccc; display: flex; font-family: ''Poppins'', sans-serif; background: white; position: relative; box-sizing: border-box; overflow: hidden;">
-    <div style="width: 45px; background: #7b1523; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-        <div style="transform: rotate(-90deg); white-space: nowrap; font-weight: 900; font-size: 16px; letter-spacing: 4px; text-transform: uppercase; color: #ffffff;">CONSTANCIA OFICIAL</div>
-    </div>
-    <div style="flex: 1; padding: 30px 35px; position: relative; display: flex; flex-direction: column;">
-        <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; opacity: 0.08;">
-             <img src="./escudo_unsaac_oficial.png" style="width: 65%; height: auto; filter: grayscale(100%);" />
-        </div>
-        <div style="position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 10px;">
-            <img src="./escudo_unsaac_oficial.png" style="height: 55px; width: auto;" />
-            <div style="text-align: center; flex: 1;">
-                <h2 style="font-family: ''Cinzel'', serif; font-size: 19px; font-weight: 700; margin: 0; color: #7b1523;">UNIVERSIDAD NACIONAL DE SAN ANTONIO<br>ABAD DEL CUSCO</h2>
-                <div style="width: 50px; height: 3px; background: #e8a134; margin: 6px auto;"></div>
-                <h3 style="font-size: 13px; font-weight: 600; color: #333; letter-spacing: 2px;">DIRECCIÓN DE ADMISIÓN</h3>
-            </div>
-            <img src="https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/logo%20admision%20color%20negro.png" style="height: 48px; width: auto;" />
-        </div>
-        <div style="position: relative; z-index: 1; flex: 1; font-size: 12px; line-height: 1.5; color: #333;">
-             <p>El Director de la Dirección de Admisión, que suscribe hace constar:</p>
-             <div style="border-top: 2px solid #7b1523; border-bottom: 2px solid #7b1523; padding: 15px 0; margin: 20px 0;">
-                <p>Que, Don(ña): <b>{{nombres}}</b>, INGRESÓ a la UNSAAC, a la Escuela de: <b>{{escuela}}</b> el {{fecha_ingreso}}, modalidad {{modalidad}}.</p>
-                <table style="width: 100%; margin-top: 10px;">
-                    <tr><td>● Código</td><td>: {{codigo}}</td></tr>
-                    <tr><td>● Puntaje</td><td>: {{nota}}</td></tr>
-                    <tr><td>● Orden</td><td>: {{omerito}}</td></tr>
-                </table>
-             </div>
-             <p>Cusco, {{fecha_actual}}</p>
-        </div>
-        <div style="display: flex; justify-content: space-between; border-top: 2px solid #7b1523; padding-top: 10px; font-size: 8px;">
-            <span>Recibo: {{BOUCHER}}</span>
-            <span>Exp: {{EXP}}</span>
-        </div>
-    </div>
-</div>', 'https://placehold.co/400x500/7b1523/ffffff?text=CONSTANCIA'),
-('INFORME DE RECTIFICACIÓN', 'Informe técnico para corrección de datos en el sistema.', 'Admisión', '
-<div style="width: 100%; height: 100%; position: relative; font-family: ''Arial'', sans-serif; color: #333; font-size: 14px; line-height: 1.5; box-sizing: border-box; overflow: hidden;">
-    <!-- Background shapes -->
-    <div style="position: absolute; top: -25mm; right: -25mm; width: 250px; height: 250px; background: #7b1523; border-bottom-left-radius: 100%; z-index: 0;"></div>
-    <div style="position: absolute; bottom: -25mm; left: -25mm; width: 0; height: 0; border-bottom: 300px solid #7b1523; border-right: 200px solid transparent; z-index: 0;"></div>
-
-    <!-- Content -->
-    <div style="position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column;">
-        <!-- Header -->
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 40px;">
-            <div style="display: flex; align-items: center; gap: 15px;">
-                <img src="./escudo_unsaac_oficial.png" style="height: 55px; width: auto;" />
-                <div>
-                    <h2 style="margin: 0; font-size: 16px; color: #7b1523; font-family: ''Times New Roman'', serif;">UNSAAC</h2>
-                    <p style="margin: 0; font-size: 10px; color: #555;">Universidad Nacional de<br>San Antonio Abad del Cusco</p>
-                </div>
-            </div>
-            <!-- DA Logo -->
-            <img src="https://emxzawrphiwpxkxnjhsq.supabase.co/storage/v1/object/public/logos/logo%20admision%20color%20negro.png" style="height: 48px; width: auto; margin-right: 15px;" />
-        </div>
-
-        <!-- Title -->
-        <div style="text-align: center; margin-bottom: 30px;">
-            <h3 style="margin: 0; font-size: 16px; text-decoration: underline;">{{INFORME}}-DA-UNSAAC</h3>
-        </div>
-
-        <!-- Metadata -->
-        <table style="width: 100%; margin-bottom: 30px; font-size: 14px; border: none;">
-            <tr>
-                <td style="width: 80px; vertical-align: top; font-weight: bold;">DE</td>
-                <td style="width: 20px; vertical-align: top;">:</td>
-                <td style="vertical-align: top;">
-                    <b>DR. DOMINGO GONZALES GALLEGOS.</b><br>
-                    <span style="font-size: 12px; color: #555;">Director de la Dirección de Admisión.</span>
-                </td>
-            </tr>
-            <tr><td colspan="3" style="height: 10px;"></td></tr>
-            <tr>
-                <td style="vertical-align: top; font-weight: bold;">A</td>
-                <td style="vertical-align: top;">:</td>
-                <td style="vertical-align: top;">
-                    <b>ING. AGUEDO HUAMANI HUAYHUA</b><br>
-                    <span style="font-size: 12px; color: #555;">Jefe de la unidad de Centro de Cómputo de la UNSAAC</span>
-                </td>
-            </tr>
-            <tr><td colspan="3" style="height: 10px;"></td></tr>
-            <tr>
-                <td style="font-weight: bold;">REF</td>
-                <td>:</td>
-                <td>Exp {{EXP}}</td>
-            </tr>
-            <tr><td colspan="3" style="height: 10px;"></td></tr>
-            <tr>
-                <td style="font-weight: bold;">ASUNTO</td>
-                <td>:</td>
-                <td>SOLICITA RECTIFICACIÓN DE DATOS</td>
-            </tr>
-            <tr><td colspan="3" style="height: 10px;"></td></tr>
-            <tr>
-                <td style="font-weight: bold;">FECHA</td>
-                <td>:</td>
-                <td>Cusco, {{fecha_actual}}</td>
-            </tr>
-        </table>
-
-        <!-- Body -->
-        <div style="text-align: justify; margin-bottom: 20px;">
-            <p style="margin-bottom: 15px;">Por medio del presente, la Dirección de Admisión tiene a bien presentar a su consideración el informe de rectificación de datos personales del estudiante <b>{{nombres}} {{apellidos}}</b>, identificado con código N° <b>{{codigo}}</b>.</p>
-            <p style="margin-bottom: 15px;">El estudiante antes mencionado solicita la rectificación de: <b>{{MOTIVO}}</b> en la base de datos de Centro de Computo.</p>
-            <p style="margin-bottom: 20px;">Según los registros de la Dirección de Admisión, el(la) estudiante ingresó a la Escuela Profesional de <b>{{escuela}}</b> en la modalidad <b>{{modalidad}}</b> bajo el nombre de <b>{{nombres}} {{apellidos}}</b>. Tal como consta en los documentos que obran en esta Dependencia, por lo que se solicita la actualización de los registros académicos con los siguientes datos:</p>
-        </div>
-
-        <!-- Table -->
-        <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-            <tr>
-                <td style="border: 1px solid #000; padding: 8px 15px; width: 30%; font-weight: bold;">Dice</td>
-                <td style="border: 1px solid #000; padding: 8px 15px;">{{nombres}} {{apellidos}}</td>
-            </tr>
-            <tr>
-                <td style="border: 1px solid #000; padding: 8px 15px; font-weight: bold;">Debe decir</td>
-                <td style="border: 1px solid #000; padding: 8px 15px;">{{NOMBRECORRE}}</td>
-            </tr>
-        </table>
-
-        <!-- Closing -->
-        <div style="margin-bottom: 40px;">
-            <p style="margin-bottom: 15px;">Se adjunta recibo de pago N° {{BOUCHER}} y una copia del DNI del estudiante.</p>
-            <p>Es cuanto informo a usted, para su conocimiento y fines consiguientes</p>
-            <p style="text-align: center; margin-top: 20px;">Atentamente,</p>
-        </div>
-
-        <!-- Footer -->
-        <div style="margin-top: auto; display: flex; justify-content: space-between; align-items: flex-end;">
-            <div style="font-size: 10px; color: #555;">
-                <p style="margin: 0;">DA/JACC</p>
-                <p style="margin: 0;">c.c.</p>
-                <p style="margin: 0;">Archivo.</p>
-            </div>
-            <div style="text-align: center; width: 250px;">
-                <div style="border-top: 1px dashed #000; padding-top: 5px;">
-                    <p style="margin: 0; font-weight: bold; font-size: 12px;">Dr. Domingo Gonzales Gallegos</p>
-                    <p style="margin: 0; font-size: 10px;">DIRECTOR DE LA DIRECCIÓN DE ADMISIÓN</p>
-                </div>
-            </div>
-        </div>
-    </div>
-</div>', 'https://placehold.co/400x500/1e293b/ffffff?text=INFORME');
-  `.trim();
-
+  // Vista para usuarios NO Administradores (Cambio de contraseña propia)
   if (user.role !== 'Administrador') {
     return (
       <div className="flex flex-col gap-6 max-w-[800px] mx-auto w-full p-6 md:p-8 overflow-y-auto pb-20">
@@ -553,36 +531,40 @@ VALUES
           <h1 className="text-slate-900 text-3xl font-black leading-tight">Configuración de Cuenta</h1>
           <p className="text-slate-500 text-base font-normal">Actualice su información de acceso.</p>
         </div>
-        
+
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-8">
           <h3 className="font-bold text-slate-900 mb-6 text-lg">Cambiar Contraseña</h3>
           <div className="flex flex-col gap-4 max-w-md">
             <div className="flex flex-col gap-1.5">
               <label className="text-[10px] font-black text-slate-500 uppercase ml-2">Nueva Contraseña</label>
-              <input 
+              <input
                 type="password"
                 value={newPassword}
-                onChange={e => setNewPassword(e.target.value)}
+                onChange={(e) => setNewPassword(e.target.value)}
                 className="h-12 px-4 rounded-xl border-2 border-slate-100 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-700 transition-all"
                 placeholder="••••••••"
               />
             </div>
             <div className="flex flex-col gap-1.5">
               <label className="text-[10px] font-black text-slate-500 uppercase ml-2">Confirmar Contraseña</label>
-              <input 
+              <input
                 type="password"
                 value={confirmPassword}
-                onChange={e => setConfirmPassword(e.target.value)}
+                onChange={(e) => setConfirmPassword(e.target.value)}
                 className="h-12 px-4 rounded-xl border-2 border-slate-100 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-700 transition-all"
                 placeholder="••••••••"
               />
             </div>
-            <button 
+            <button
               onClick={handleChangeOwnPassword}
               disabled={isChangingPassword}
               className="mt-4 h-12 bg-primary text-white rounded-xl text-xs font-black uppercase shadow-xl shadow-primary/20 hover:bg-merlot active:scale-95 transition-all flex items-center justify-center gap-2"
             >
-              {isChangingPassword ? <span className="material-symbols-outlined animate-spin text-sm">progress_activity</span> : <span className="material-symbols-outlined text-sm">lock_reset</span>}
+              {isChangingPassword ? (
+                <span className="material-symbols-outlined animate-spin text-sm">progress_activity</span>
+              ) : (
+                <span className="material-symbols-outlined text-sm">lock_reset</span>
+              )}
               {isChangingPassword ? 'ACTUALIZANDO...' : 'ACTUALIZAR CONTRASEÑA'}
             </button>
           </div>
@@ -592,348 +574,891 @@ VALUES
   }
 
   return (
-    <div className="flex flex-col gap-6 max-w-[1200px] mx-auto w-full p-6 md:p-8 overflow-y-auto pb-20">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-6">
-        <div className="flex flex-col gap-2">
-          <h1 className="text-slate-900 text-3xl font-black leading-tight">Control de Usuarios y Seguridad</h1>
-          <p className="text-slate-500 text-base font-normal">Administre el acceso, roles y permisos de la plataforma.</p>
+    <div className="flex flex-col gap-6 max-w-[1320px] mx-auto w-full p-4 sm:p-6 md:p-8 overflow-y-auto pb-20">
+      {/* Encabezado Principal */}
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
+        <div className="flex flex-col gap-1.5">
+          <h1 className="text-slate-900 text-2xl sm:text-3xl font-black leading-tight">
+            Control de Usuarios y Seguridad
+          </h1>
+          <p className="text-slate-500 text-sm font-medium">
+            Cree operadores, asigne perfiles de permisos y archive cuentas temporales sin perder su historial de asistencias ni atenciones.
+          </p>
         </div>
-        <button 
-          onClick={() => { resetForm(); setIsModalOpen(true); }}
-          className="flex items-center gap-2 bg-primary text-white h-11 px-6 rounded-xl font-bold shadow-lg shadow-primary/20 active:scale-95 transition-all"
-        >
-          <span className="material-symbols-outlined">person_add</span>
-          Nuevo Usuario
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setNewPassword('');
+              setConfirmPassword('');
+              setIsOwnPwModalOpen(true);
+            }}
+            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 h-11 px-4 rounded-xl text-xs font-black uppercase transition-all"
+          >
+            <span className="material-symbols-outlined text-[18px]">key</span>
+            Mi Contraseña
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              setIsModalOpen(true);
+            }}
+            className="flex items-center gap-2 bg-primary hover:bg-merlot text-white h-11 px-5 rounded-xl text-xs font-black uppercase tracking-wider shadow-lg shadow-primary/20 active:scale-95 transition-all"
+          >
+            <span className="material-symbols-outlined text-[19px]">person_add</span>
+            Nuevo Usuario
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* User List */}
-        <div className="lg:col-span-2 flex flex-col gap-4">
-          {/* Search & Actions Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center gap-2 flex-1 min-w-[220px] bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+      {/* Aviso si aún faltan columnas de archivo en Supabase */}
+      {missingArchiveColWarn && (
+        <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="material-symbols-outlined text-amber-600 text-2xl">database</span>
+            <div className="text-xs text-amber-950">
+              <p className="font-black uppercase">Ejecute las 5 líneas SQL para habilitar Archivo de Usuarios</p>
+              <p className="mt-0.5 font-medium">
+                Copie el script y ejecútelo una sola vez en su SQL Editor de Supabase para agregar <code>archivado</code>, <code>archivado_at</code> y <code>archivado_motivo</code> en <code>usuarios</code>.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(SQL_ARCHIVE_MIGRATION);
+              notify?.('SQL de Archivo copiado al portapapeles.', 'success');
+            }}
+            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black uppercase"
+          >
+            Copiar SQL
+          </button>
+        </div>
+      )}
+
+      {/* Pestañas Activos / Archivados + Filtros */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Tabs Activos / Archivados */}
+          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => {
+                setStatusTab('activos');
+                setSelectedIds([]);
+              }}
+              className={`px-4 py-2 rounded-lg text-xs font-black uppercase flex items-center gap-1.5 transition-all ${
+                statusTab === 'activos'
+                  ? 'bg-primary text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px]">group</span>
+              Activos ({activeUsersCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusTab('archivados');
+                setSelectedIds([]);
+              }}
+              className={`px-4 py-2 rounded-lg text-xs font-black uppercase flex items-center gap-1.5 transition-all ${
+                statusTab === 'archivados'
+                  ? 'bg-slate-900 text-amber-300 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px]">archive</span>
+              Archivados ({archivedUsersCount})
+            </button>
+          </div>
+
+          {/* Buscador + Filtro Rol + Refrescar */}
+          <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+            <div className="flex items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
+              {(['Todos', 'Administrador', 'Director', 'Operador'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRoleFilter(r)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase transition-colors ${
+                    roleFilter === r
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 min-w-[220px]">
               <span className="material-symbols-outlined text-slate-400 text-lg">search</span>
               <input
                 type="text"
                 value={userSearch}
-                onChange={e => setUserSearch(e.target.value)}
-                placeholder="Buscar por nombre o DNI..."
-                className="bg-transparent text-xs text-slate-700 placeholder-slate-400 outline-none w-full font-medium"
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Buscar DNI, nombre o permiso..."
+                className="bg-transparent text-xs text-slate-700 placeholder-slate-400 outline-none w-full font-bold"
               />
               {userSearch && (
-                <button onClick={() => setUserSearch('')} className="text-slate-400 hover:text-slate-600">
+                <button type="button" onClick={() => setUserSearch('')} className="text-slate-400 hover:text-slate-600">
                   <span className="material-symbols-outlined text-sm">close</span>
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1.5 rounded-lg">
-                {users.length} {users.length === 1 ? 'usuario' : 'usuarios'}
-              </span>
-              <button
-                onClick={fetchUsers}
-                disabled={loading}
-                title="Recargar lista"
-                className="p-2 text-slate-500 hover:text-primary hover:bg-slate-50 rounded-xl transition-all border border-slate-200"
-              >
-                <span className={`material-symbols-outlined text-base ${loading ? 'animate-spin' : ''}`}>refresh</span>
-              </button>
-            </div>
-          </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <table className="w-full text-left border-collapse">
-              <thead className="bg-slate-50 border-b border-slate-200">
-                <tr>
-                  <th className="px-6 py-4 text-[10px] font-black uppercase text-slate-500">Usuario / DNI</th>
-                  <th className="px-6 py-4 text-[10px] font-black uppercase text-slate-500">Rol / Permisos</th>
-                  <th className="px-6 py-4 text-[10px] font-black uppercase text-slate-500 text-right">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {loading ? (
-                  <tr>
-                    <td colSpan={3} className="px-6 py-12 text-center">
-                      <div className="flex flex-col items-center justify-center gap-2">
-                        <span className="material-symbols-outlined animate-spin text-primary text-3xl">progress_activity</span>
-                        <span className="text-xs text-slate-400 font-medium">Cargando usuarios...</span>
-                      </div>
-                    </td>
-                  </tr>
-                ) : users.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="px-6 py-12 text-center text-slate-400 text-sm">
-                      <div className="flex flex-col items-center justify-center gap-2">
-                        <span className="material-symbols-outlined text-slate-300 text-4xl">group_off</span>
-                        <span>No hay usuarios registrados.</span>
-                        <button 
-                          onClick={() => { resetForm(); setIsModalOpen(true); }}
-                          className="mt-2 text-xs text-primary font-bold hover:underline"
-                        >
-                          Crear primer usuario
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ) : users.filter(u => {
-                  if (!userSearch.trim()) return true;
-                  const query = userSearch.toLowerCase().trim();
-                  return (
-                    (u.name && u.name.toLowerCase().includes(query)) ||
-                    (u.dni && u.dni.toLowerCase().includes(query)) ||
-                    (u.role && u.role.toLowerCase().includes(query))
-                  );
-                }).length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="px-6 py-8 text-center text-slate-400 text-xs">
-                      No se encontraron usuarios que coincidan con "{userSearch}".
-                    </td>
-                  </tr>
-                ) : users
-                    .filter(u => {
-                      if (!userSearch.trim()) return true;
-                      const query = userSearch.toLowerCase().trim();
-                      return (
-                        (u.name && u.name.toLowerCase().includes(query)) ||
-                        (u.dni && u.dni.toLowerCase().includes(query)) ||
-                        (u.role && u.role.toLowerCase().includes(query))
-                      );
-                    })
-                    .map(u => (
-                  <tr key={u.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="px-6 py-4">
-                      <div className="flex flex-col">
-                        <span className="font-bold text-slate-900 text-sm">{u.name}</span>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <span className="text-[11px] font-mono font-medium text-slate-500">DNI: {u.dni}</span>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex flex-col gap-1 items-start">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest ${
-                          u.role === 'Administrador' ? 'bg-red-100 text-red-700 border border-red-200' :
-                          u.role === 'Director' ? 'bg-blue-100 text-blue-700 border border-blue-200' :
-                          'bg-slate-100 text-slate-700 border border-slate-200'
-                        }`}>
-                          {u.role}
-                        </span>
-                        {u.role === 'Operador' && Array.isArray(u.permissions) && (
-                          <span className="text-[10px] text-slate-400 font-medium">
-                            {u.permissions.length} {u.permissions.length === 1 ? 'permiso activo' : 'permisos activos'}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex justify-end gap-1.5">
-                        <button 
-                          onClick={() => openEdit(u)} 
-                          title="Editar usuario"
-                          className="p-2 text-slate-400 hover:text-primary hover:bg-slate-100 rounded-lg transition-colors"
-                        >
-                          <span className="material-symbols-outlined text-lg">edit</span>
-                        </button>
-                        <button 
-                          onClick={() => handleDeleteUser(u.id)} 
-                          title="Eliminar usuario"
-                          className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                        >
-                          <span className="material-symbols-outlined text-lg">delete</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <button
+              type="button"
+              onClick={fetchUsers}
+              disabled={loading}
+              title="Recargar lista"
+              className="p-2 text-slate-500 hover:text-primary hover:bg-slate-50 rounded-xl transition-all border border-slate-200"
+            >
+              <span className={`material-symbols-outlined text-base ${loading ? 'animate-spin' : ''}`}>refresh</span>
+            </button>
           </div>
         </div>
 
-        {/* Info & Scripts */}
-        <div className="flex flex-col gap-6">
-          <div className="bg-emerald-50 rounded-2xl border border-emerald-200 p-6 border-l-4 border-l-emerald-500">
-            <h3 className="font-bold text-emerald-900 mb-2 flex items-center gap-2">
-              <span className="material-symbols-outlined">security</span>
-              Seguridad de Acceso
-            </h3>
-            <p className="text-xs text-emerald-800 leading-relaxed">
-              Los usuarios con rol <strong>Administrador</strong> tienen acceso total, incluyendo este panel y los logs del sistema.
-              Los <strong>Directores</strong> pueden ver y aprobar, mientras que los <strong>Operadores</strong> gestionan el día a día.
-            </p>
-          </div>
-
-          <div className="bg-slate-900 rounded-2xl p-6 shadow-xl">
-            <h3 className="text-white font-bold mb-4 flex items-center gap-2 text-sm">
-              <span className="material-symbols-outlined text-emerald-400">terminal</span>
-              Script de Usuarios
-            </h3>
-            <div className="bg-black/50 rounded-lg p-3 relative group">
-              <button onClick={() => { navigator.clipboard.writeText(sqlUsers); notify?.('Script copiado.', 'success'); }} className="absolute top-2 right-2 bg-white/10 hover:bg-white/20 text-white text-[10px] px-2 py-1 rounded">Copiar</button>
-              <code className="text-[9px] font-mono text-emerald-400 whitespace-pre block overflow-x-auto h-40 scrollbar-thin scrollbar-thumb-emerald-900">{sqlUsers}</code>
+        {/* Barra de acciones masivas cuando hay usuarios marcados */}
+        {selectedIds.length > 0 && (
+          <div className="p-2.5 px-3.5 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase">
+              {selectedIds.length} usuario(s) seleccionados
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-black uppercase"
+              >
+                Limpiar selección
+              </button>
+              {statusTab === 'activos' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targets = users.filter((u) => selectedIds.includes(u.id) && !isCurrentUser(u));
+                    setArchiveReason('');
+                    setArchiveTargets(targets);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-black uppercase flex items-center gap-1"
+                >
+                  <span className="material-symbols-outlined text-[15px]">archive</span>
+                  Archivar Seleccionados ({selectedIds.length})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isArchiving}
+                  onClick={() => {
+                    const targets = users.filter((u) => selectedIds.includes(u.id));
+                    handleReactivateUsers(targets);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-black uppercase flex items-center gap-1"
+                >
+                  <span className="material-symbols-outlined text-[15px]">unarchive</span>
+                  Reactivar Seleccionados ({selectedIds.length})
+                </button>
+              )}
             </div>
           </div>
+        )}
+      </div>
 
-          <div className="bg-slate-900 rounded-2xl p-6 shadow-xl">
-            <h3 className="text-white font-bold mb-4 flex items-center gap-2 text-sm">
-              <span className="material-symbols-outlined text-blue-400">article</span>
-              Plantillas Recurrentes
-            </h3>
-            <p className="text-[10px] text-slate-400 mb-3">Restaura las plantillas base (Constancias, Informes) y repara la estructura de la tabla.</p>
-            
-            <button 
-              onClick={handleRestoreTemplates}
-              disabled={isRestoring}
-              className="w-full mb-4 bg-blue-600 hover:bg-blue-500 text-white h-10 rounded-lg text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50"
-            >
-              <span className="material-symbols-outlined text-sm">{isRestoring ? 'progress_activity' : 'auto_fix_high'}</span>
-              {isRestoring ? 'RESTAURANDO...' : 'RESTAURAR AHORA (VÍA API)'}
-            </button>
+      {/* Tabla principal a ancho completo */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200">
+              <tr>
+                <th className="px-4 py-3.5 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    checked={
+                      selectableFiltered.length > 0 &&
+                      selectableFiltered.every((u) => selectedIds.includes(u.id))
+                    }
+                    onChange={toggleSelectAll}
+                    title="Seleccionar todos"
+                    className="size-4 accent-[#7B1523]"
+                  />
+                </th>
+                <th className="px-4 py-3.5 text-[10px] font-black uppercase text-slate-500">Usuario / DNI</th>
+                <th className="px-4 py-3.5 text-[10px] font-black uppercase text-slate-500">Rol y Permisos</th>
+                {statusTab === 'archivados' && (
+                  <th className="px-4 py-3.5 text-[10px] font-black uppercase text-slate-500">Archivo / Motivo</th>
+                )}
+                <th className="px-4 py-3.5 text-[10px] font-black uppercase text-slate-500 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={statusTab === 'archivados' ? 5 : 4} className="px-6 py-12 text-center">
+                    <div className="flex flex-col items-center justify-center gap-2">
+                      <span className="material-symbols-outlined animate-spin text-primary text-3xl">
+                        progress_activity
+                      </span>
+                      <span className="text-xs text-slate-400 font-bold">Cargando usuarios...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredUsers.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={statusTab === 'archivados' ? 5 : 4}
+                    className="px-6 py-12 text-center text-slate-400 text-xs font-bold"
+                  >
+                    {statusTab === 'archivados'
+                      ? 'No hay usuarios archivados para los filtros actuales.'
+                      : userSearch
+                        ? `No se encontraron usuarios activos que coincidan con "${userSearch}".`
+                        : 'No hay usuarios activos registrados.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredUsers.map((u) => {
+                  const isMe = isCurrentUser(u);
+                  const perms = Array.isArray(u.permissions) ? u.permissions : [];
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-4 py-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          disabled={isMe}
+                          checked={selectedIds.includes(u.id)}
+                          onChange={() => toggleSelectRow(u.id)}
+                          className="size-4 accent-[#7B1523] disabled:opacity-30"
+                        />
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-black text-slate-900 text-sm uppercase">{u.name}</span>
+                          {isMe && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black uppercase">
+                              Tú
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono font-bold text-slate-500 mt-0.5">
+                          DNI: {u.dni}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest ${
+                              u.role === 'Administrador'
+                                ? 'bg-red-100 text-red-700 border border-red-200'
+                                : u.role === 'Director'
+                                  ? 'bg-blue-100 text-blue-700 border border-blue-200'
+                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            {u.role}
+                          </span>
+                          {u.role === 'Operador' ? (
+                            perms.length === 0 ? (
+                              <span className="text-[10px] font-bold text-amber-600">Sin permisos asignados</span>
+                            ) : (
+                              <>
+                                {perms.slice(0, 3).map((pid) => (
+                                  <span
+                                    key={pid}
+                                    className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold"
+                                  >
+                                    {PERM_LABEL_MAP.get(pid) || pid}
+                                  </span>
+                                ))}
+                                {perms.length > 3 && (
+                                  <span className="px-2 py-0.5 rounded-md bg-rose-50 text-[#7B1523] text-[10px] font-black">
+                                    +{perms.length - 3} más
+                                  </span>
+                                )}
+                              </>
+                            )
+                          ) : (
+                            <span className="text-[10px] font-bold text-slate-400">Acceso institucional completo</span>
+                          )}
+                        </div>
+                      </td>
 
-            <div className="bg-black/50 rounded-lg p-3 relative group">
-              <button onClick={() => { navigator.clipboard.writeText(sqlTemplates); notify?.('Script de plantillas copiado.', 'success'); }} className="absolute top-2 right-2 bg-white/10 hover:bg-white/20 text-white text-[10px] px-2 py-1 rounded">Copiar</button>
-              <code className="text-[9px] font-mono text-blue-400 whitespace-pre block overflow-x-auto h-40 scrollbar-thin scrollbar-thumb-blue-900">{sqlTemplates}</code>
-            </div>
-          </div>
+                      {statusTab === 'archivados' && (
+                        <td className="px-4 py-3.5 text-xs">
+                          <div className="font-bold text-slate-700">
+                            {u.archivado_motivo || 'Sin motivo registrado'}
+                          </div>
+                          {u.archivado_at && (
+                            <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                              {new Date(u.archivado_at).toLocaleString('es-PE', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          )}
+                        </td>
+                      )}
 
-          <div className="bg-slate-900 rounded-2xl p-6 shadow-xl">
-            <h3 className="text-white font-bold mb-4 flex items-center gap-2 text-sm">
-              <span className="material-symbols-outlined text-purple-400">gavel</span>
-              Script de Actas de Sesiones
-            </h3>
-            <p className="text-xs text-slate-400 mb-4 tracking-wide leading-relaxed">
-              Base de datos para almacenar actas en borrador, refinadas y firmadas, así como el repositorio de PDF. Copia este script o ejecútalo vía API si tienes los permisos y tokens configurados.
-            </p>
+                      <td className="px-4 py-3.5 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(u)}
+                            title="Editar perfil, permisos o contraseña"
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase inline-flex items-center gap-1"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">edit</span>
+                            Editar
+                          </button>
 
-            <button 
-              onClick={() => runMigration(sqlActas)}
-              disabled={isRestoring}
-              className="mb-4 w-full bg-purple-600/20 hover:bg-purple-600/40 text-purple-400 border border-purple-500/30 rounded-lg p-3 text-xs font-bold font-mono text-left flex items-center gap-2 transition"
-            >
-              <span className="material-symbols-outlined text-sm">{isRestoring ? 'progress_activity' : 'auto_fix_high'}</span>
-              {isRestoring ? 'CREANDO...' : 'CREAR TABLAS (VÍA API)'}
-            </button>
-
-            <div className="bg-black/50 rounded-lg p-3 relative group">
-              <button onClick={() => { navigator.clipboard.writeText(sqlActas); notify?.('Script de actas copiado.', 'success'); }} className="absolute top-2 right-2 bg-white/10 hover:bg-white/20 text-white text-[10px] px-2 py-1 rounded">Copiar</button>
-              <code className="text-[9px] font-mono text-purple-400 whitespace-pre block overflow-x-auto h-40 scrollbar-thin scrollbar-thumb-purple-900">{sqlActas}</code>
-            </div>
-          </div>
+                          {statusTab === 'activos' ? (
+                            <button
+                              type="button"
+                              disabled={isMe}
+                              onClick={() => {
+                                setArchiveReason('');
+                                setArchiveTargets([u]);
+                              }}
+                              title={
+                                isMe
+                                  ? 'No puede archivar su propia cuenta'
+                                  : 'Archivar usuario (conserva historial y asistencias)'
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-black uppercase inline-flex items-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">archive</span>
+                              Archivar
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isArchiving}
+                                onClick={() => handleReactivateUsers([u])}
+                                title="Reactivar acceso con el mismo DNI e historial"
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">unarchive</span>
+                                Reactivar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isMe}
+                                onClick={() => handleDeleteUserPermanently(u)}
+                                title="Eliminar definitivamente (solo si fue creado por error)"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-30"
+                              >
+                                <span className="material-symbols-outlined text-[17px]">delete_forever</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
       {/* Importar Datos Maestros */}
-      {user.role === 'Administrador' && (
-        <DataImport notify={notify} />
-      )}
+      <DataImport notify={notify} />
 
-      {/* User Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col animate-in zoom-in-95 duration-200">
-            <div className="px-8 py-6 border-b flex justify-between items-center bg-slate-50">
-              <h3 className="font-black text-slate-900 uppercase tracking-tight">
-                {editingId ? 'EDITAR USUARIO' : 'NUEVO USUARIO'}
+      {/* Acordeón Colapsable: Herramientas Técnicas y Scripts SQL */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowTechTools((prev) => !prev)}
+          className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-slate-50 transition-colors"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="material-symbols-outlined text-slate-500">terminal</span>
+            <div>
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
+                Herramientas Técnicas y Scripts SQL (Avanzado)
               </h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600 transition-colors">
+              <p className="text-[11px] font-medium text-slate-500">
+                Script de archivo de usuarios en Supabase y restauración de plantillas base.
+              </p>
+            </div>
+          </div>
+          <span className="material-symbols-outlined text-slate-400">
+            {showTechTools ? 'expand_less' : 'expand_more'}
+          </span>
+        </button>
+
+        {showTechTools && (
+          <div className="p-5 border-t border-slate-200 bg-slate-50 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-slate-900 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-white font-black text-xs uppercase flex items-center gap-2">
+                  <span className="material-symbols-outlined text-amber-400 text-[18px]">archive</span>
+                  SQL: Archivo Seguro de Usuarios
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(SQL_ARCHIVE_MIGRATION);
+                    notify?.('SQL de archivo copiado al portapapeles.', 'success');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-black uppercase"
+                >
+                  Copiar SQL
+                </button>
+              </div>
+              <pre className="bg-black/50 rounded-xl p-3 text-[10px] font-mono text-emerald-400 overflow-x-auto">
+                {SQL_ARCHIVE_MIGRATION}
+              </pre>
+            </div>
+
+            <div className="bg-slate-900 rounded-2xl p-5 space-y-3 flex flex-col justify-between">
+              <div>
+                <h4 className="text-white font-black text-xs uppercase flex items-center gap-2">
+                  <span className="material-symbols-outlined text-sky-400 text-[18px]">article</span>
+                  Restaurar Plantillas Oficiales Base
+                </h4>
+                <p className="text-xs text-slate-400 mt-1.5">
+                  Reinserta las plantillas predeterminadas (Constancias e Informes) en la tabla <code>templates</code> si fueron eliminadas accidentalmente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRestoreTemplates}
+                disabled={isRestoring}
+                className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[16px]">
+                  {isRestoring ? 'progress_activity' : 'auto_fix_high'}
+                </span>
+                {isRestoring ? 'Restaurando...' : 'Restaurar Plantillas Base'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ==================================================================== */}
+      {/* MODAL CREAR / EDITAR USUARIO (AMPLIO, SCROLLEABLE + PRESETS)         */}
+      {/* ==================================================================== */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+            {/* Header fijo */}
+            <div className="px-6 py-4 border-b flex justify-between items-center bg-slate-50 shrink-0">
+              <div>
+                <h3 className="font-black text-slate-900 uppercase tracking-tight text-base">
+                  {editingId ? 'Editar Usuario y Permisos' : 'Nuevo Usuario / Operador'}
+                </h3>
+                <p className="text-[11px] font-bold text-slate-500">
+                  Asigne rol, contraseña y permisos exactos de acceso.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="size-9 rounded-full hover:bg-slate-200 text-slate-500 flex items-center justify-center"
+              >
                 <span className="material-symbols-outlined">close</span>
               </button>
             </div>
-            
-            <div className="p-8 flex flex-col gap-5">
+
+            {/* Cuerpo scrolleable */}
+            <div className="p-6 overflow-y-auto space-y-5 flex-1">
               {dbError && (
-                <div className="bg-red-50 text-red-600 p-4 rounded-xl border border-red-100 text-xs font-bold flex items-start gap-3">
+                <div className="bg-red-50 text-red-700 p-3.5 rounded-xl border border-red-200 text-xs font-bold flex items-start gap-2.5">
                   <span className="material-symbols-outlined text-[18px]">error</span>
                   <p>{dbError}</p>
                 </div>
               )}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-black text-slate-500 uppercase ml-2">DNI (Usuario)</label>
-                <input 
-                  value={dni}
-                  onChange={e => setDni(e.target.value.replace(/\D/g, ''))}
-                  maxLength={8}
-                  className="h-12 px-4 rounded-xl border-2 border-slate-100 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-700 transition-all"
-                  placeholder="Ej: 12345678"
-                />
-              </div>
 
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-black text-slate-500 uppercase ml-2">Nombre Completo</label>
-                <input 
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                  className="h-12 px-4 rounded-xl border-2 border-slate-100 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-700 transition-all"
-                  placeholder="Ej: Juan Perez"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-black text-slate-500 uppercase ml-2">Rol del Sistema</label>
-                <select 
-                  value={role}
-                  onChange={e => setRole(e.target.value as any)}
-                  className="h-12 px-4 rounded-xl border-2 border-slate-100 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-700 transition-all appearance-none"
+              {/* Aviso inteligente si el DNI ya existe en Activos o Archivados */}
+              {existingByTypedDni && (
+                <div
+                  className={`p-3.5 rounded-2xl border-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    existingByTypedDni.archivado
+                      ? 'bg-sky-50 border-sky-300 text-sky-950'
+                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}
                 >
-                  <option value="Operador">Operador</option>
-                  <option value="Director">Director</option>
-                  <option value="Administrador">Administrador</option>
-                </select>
-              </div>
-
-              {role === 'Operador' && (
-                <div className="flex flex-col gap-2 mt-2 bg-slate-50 p-4 rounded-2xl border border-slate-100">
-                  <label className="text-[10px] font-black text-slate-500 uppercase">Permisos de Acceso (Solo Operador)</label>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2">
-                    {availablePermissions.map(perm => (
-                      <label key={perm.id} className="flex items-center gap-3 cursor-pointer group">
-                        <div className={`size-5 rounded-md border-2 flex items-center justify-center transition-all ${permissions.includes(perm.id) ? 'bg-primary border-primary text-white' : 'border-slate-300 bg-white group-hover:border-primary'}`}>
-                          {permissions.includes(perm.id) && <span className="material-symbols-outlined text-[14px] font-bold">check</span>}
-                        </div>
-                        <input 
-                          type="checkbox" 
-                          className="hidden"
-                          checked={permissions.includes(perm.id)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setPermissions([...permissions, perm.id]);
-                            } else {
-                              setPermissions(permissions.filter(p => p !== perm.id));
-                            }
-                          }}
-                        />
-                        <span className="text-xs font-bold text-slate-700 select-none">{perm.label}</span>
-                      </label>
-                    ))}
+                  <div>
+                    <p className="font-black uppercase">
+                      {existingByTypedDni.archivado
+                        ? `Este DNI existe en Archivados: ${existingByTypedDni.name}`
+                        : `Este DNI ya está registrado como Activo: ${existingByTypedDni.name}`}
+                    </p>
+                    <p className="font-medium opacity-85">
+                      {existingByTypedDni.archivado
+                        ? 'En lugar de duplicar la cuenta, puede reactivarla en 1 clic conservando su historial.'
+                        : 'Edite ese usuario desde la lista principal si desea cambiar sus permisos o clave.'}
+                    </p>
                   </div>
+                  {existingByTypedDni.archivado && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await handleReactivateUsers([existingByTypedDni]);
+                        setIsModalOpen(false);
+                        resetForm();
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase"
+                    >
+                      Reactivar Cuenta
+                    </button>
+                  )}
                 </div>
               )}
 
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-black text-slate-500 uppercase ml-2">
-                  {editingId ? 'Nueva Contraseña (Opcional)' : 'Contraseña'}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* DNI + Lupa */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-black text-slate-500 uppercase ml-1">
+                    DNI (Usuario de acceso) *
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={dni}
+                      onChange={(e) => setDni(e.target.value.replace(/\D/g, ''))}
+                      maxLength={8}
+                      className="flex-1 h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 focus:border-primary focus:bg-white outline-none font-mono font-black text-slate-800"
+                      placeholder="Ej: 47773611"
+                    />
+                    <button
+                      type="button"
+                      disabled={lookingUpDni || dni.trim().length < 8}
+                      onClick={handleLookupNameByDni}
+                      title="Autocompletar nombre desde el directorio local"
+                      className="h-11 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-40 flex items-center justify-center"
+                    >
+                      <span className={`material-symbols-outlined text-[18px] ${lookingUpDni ? 'animate-spin' : ''}`}>
+                        {lookingUpDni ? 'progress_activity' : 'search'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Rol */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-black text-slate-500 uppercase ml-1">Rol del Sistema *</label>
+                  <select
+                    value={role}
+                    disabled={editingId === user.id}
+                    onChange={(e) => setRole(e.target.value as any)}
+                    className="h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-800 disabled:opacity-60"
+                  >
+                    <option value="Operador">Operador (Permisos personalizados)</option>
+                    <option value="Director">Director (Supervisión completa)</option>
+                    <option value="Administrador">Administrador (Control total)</option>
+                  </select>
+                </div>
+
+                {/* Nombre completo */}
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <label className="text-[10px] font-black text-slate-500 uppercase ml-1">Nombre Completo *</label>
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-800 uppercase"
+                    placeholder="Ej: QUISPE HUAMAN JUAN CARLOS"
+                  />
+                </div>
+
+                {/* Contraseña + Ver + Generar */}
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <label className="text-[10px] font-black text-slate-500 uppercase ml-1">
+                    {editingId ? 'Nueva Contraseña (dejar vacío para mantener la actual)' : 'Contraseña *'}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <div className="relative flex-1">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="w-full h-11 pl-3.5 pr-10 rounded-xl border-2 border-slate-200 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-800"
+                        placeholder={editingId ? 'Opcional...' : 'Ingrese o genere contraseña'}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((s) => !s)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        title={showPassword ? 'Ocultar' : 'Mostrar contraseña'}
+                      >
+                        <span className="material-symbols-outlined text-[19px]">
+                          {showPassword ? 'visibility_off' : 'visibility'}
+                        </span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={generateQuickPassword}
+                      className="h-11 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-black uppercase whitespace-nowrap flex items-center gap-1"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">auto_awesome</span>
+                      Generar
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Permisos agrupados + Perfiles Rápidos (solo Operador) */}
+              {role === 'Operador' && (
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                    <div>
+                      <span className="text-xs font-black uppercase text-slate-800">
+                        Permisos del Operador ({permissions.length}/{AVAILABLE_PERMISSIONS.length})
+                      </span>
+                      <p className="text-[10px] font-bold text-slate-500">
+                        Use un perfil rápido de 1 clic o marque permisos individuales abajo.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PERMISSION_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setPermissions(preset.perms)}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 hover:border-[#7B1523] border border-slate-300 text-[10px] font-black uppercase text-slate-700 flex items-center gap-1"
+                        >
+                          <span className="material-symbols-outlined text-[13px] text-[#7B1523]">{preset.icon}</span>
+                          {preset.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setPermissions(AVAILABLE_PERMISSIONS.map((p) => p.id))}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-black uppercase"
+                      >
+                        Todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPermissions([])}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-500 text-[10px] font-black uppercase"
+                      >
+                        Limpiar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    {PERMISSION_GROUPS.map((grp) => {
+                      const items = AVAILABLE_PERMISSIONS.filter((p) => p.group === grp.id);
+                      return (
+                        <div key={grp.id} className="space-y-2">
+                          <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-slate-500">
+                            <span className="material-symbols-outlined text-[14px] text-[#7B1523]">{grp.icon}</span>
+                            {grp.title}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {items.map((perm) => {
+                              const checked = permissions.includes(perm.id);
+                              return (
+                                <label
+                                  key={perm.id}
+                                  className={`p-2.5 rounded-xl border flex items-center gap-2.5 cursor-pointer transition-all ${
+                                    checked
+                                      ? 'bg-rose-50/70 border-[#7B1523]/50 text-slate-900'
+                                      : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setPermissions((prev) => [...prev, perm.id]);
+                                      } else {
+                                        setPermissions((prev) => prev.filter((p) => p !== perm.id));
+                                      }
+                                    }}
+                                    className="size-4 accent-[#7B1523] shrink-0"
+                                  />
+                                  <span className="text-xs font-bold leading-tight select-none">{perm.label}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Footer fijo */}
+            <div className="px-6 py-4 bg-slate-50 border-t flex justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="px-4 py-2.5 rounded-xl text-xs font-black text-slate-500 uppercase hover:bg-slate-200"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveUser}
+                disabled={isSubmitting || Boolean(!editingId && existingByTypedDni)}
+                className="px-7 py-2.5 bg-primary hover:bg-merlot text-white rounded-xl text-xs font-black uppercase shadow-md flex items-center gap-2 disabled:opacity-50"
+              >
+                <span className={`material-symbols-outlined text-[16px] ${isSubmitting ? 'animate-spin' : ''}`}>
+                  {isSubmitting ? 'progress_activity' : 'save'}
+                </span>
+                {isSubmitting ? 'Guardando...' : 'Guardar Usuario'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL CONFIRMAR ARCHIVO (INDIVIDUAL O EN LOTE)                       */}
+      {/* ==================================================================== */}
+      {archiveTargets.length > 0 && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-amber-400">archive</span>
+                <h3 className="text-sm font-black uppercase">
+                  {archiveTargets.length === 1
+                    ? 'Archivar Usuario'
+                    : `Archivar ${archiveTargets.length} Usuarios`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArchiveTargets([])}
+                className="size-8 rounded-full hover:bg-white/10 flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium">
+                <strong>Historial protegido:</strong> al archivar se bloquea el inicio de sesión y nuevas marcaciones de asistencia, pero se conservan intactas todas sus <strong>asistencias pasadas, regularizaciones y expedientes</strong>. Puede reactivarlo cuando desee.
+              </div>
+
+              <div className="max-h-28 overflow-y-auto bg-slate-50 rounded-xl p-2.5 border border-slate-200 space-y-1">
+                {archiveTargets.map((t) => (
+                  <div key={t.id} className="text-xs font-bold text-slate-800 flex justify-between">
+                    <span className="uppercase truncate pr-2">{t.name}</span>
+                    <span className="font-mono text-slate-500 shrink-0">{t.dni}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-[10px] font-black uppercase text-slate-500 block">
+                  Motivo de archivo (opcional)
                 </label>
-                <input 
+                <div className="flex flex-wrap gap-1.5">
+                  {ARCHIVE_REASON_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setArchiveReason(preset)}
+                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-[10px] font-bold text-slate-700"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={archiveReason}
+                  onChange={(e) => setArchiveReason(e.target.value)}
+                  placeholder="Ej: Fin de campaña Regularización 2027-I"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs font-bold outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setArchiveTargets([])}
+                  className="px-4 py-2 rounded-xl text-xs font-black uppercase text-slate-500 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isArchiving}
+                  onClick={handleConfirmArchive}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black uppercase flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[16px]">archive</span>
+                  {isArchiving ? 'Archivando...' : 'Confirmar Archivo'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL CAMBIAR MI CONTRASEÑA (ADMIN)                                  */}
+      {/* ==================================================================== */}
+      {isOwnPwModalOpen && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="px-6 py-4 bg-slate-50 border-b flex items-center justify-between">
+              <h3 className="text-sm font-black uppercase text-slate-900">Cambiar Mi Contraseña</h3>
+              <button
+                type="button"
+                onClick={() => setIsOwnPwModalOpen(false)}
+                className="size-8 rounded-full hover:bg-slate-200 flex items-center justify-center text-slate-500"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="space-y-1">
+                <label className="text-[10px] font-black uppercase text-slate-500">Nueva Contraseña</label>
+                <input
                   type="password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  className="h-12 px-4 rounded-xl border-2 border-slate-100 bg-slate-50 focus:border-primary focus:bg-white outline-none font-bold text-slate-700 transition-all"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 focus:bg-white focus:border-primary outline-none font-bold"
                   placeholder="••••••••"
                 />
               </div>
-            </div>
-
-            <div className="px-8 py-6 bg-slate-50 border-t flex justify-end gap-3">
-              <button onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-xs font-black text-slate-400 uppercase hover:text-slate-600 transition-colors">Cancelar</button>
-              <button 
-                onClick={handleSaveUser}
-                disabled={isSubmitting}
-                className="px-8 py-3 bg-primary text-white rounded-xl text-xs font-black uppercase shadow-xl shadow-primary/20 hover:bg-merlot active:scale-95 transition-all flex items-center gap-2"
-              >
-                {isSubmitting ? <span className="material-symbols-outlined animate-spin text-sm">progress_activity</span> : <span className="material-symbols-outlined text-sm">save</span>}
-                {isSubmitting ? 'GUARDANDO...' : 'GUARDAR USUARIO'}
-              </button>
+              <div className="space-y-1">
+                <label className="text-[10px] font-black uppercase text-slate-500">Confirmar Contraseña</label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full h-11 px-3.5 rounded-xl border-2 border-slate-200 bg-slate-50 focus:bg-white focus:border-primary outline-none font-bold"
+                  placeholder="••••••••"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsOwnPwModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-black uppercase text-slate-500 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isChangingPassword}
+                  onClick={handleChangeOwnPassword}
+                  className="px-5 py-2.5 rounded-xl bg-primary hover:bg-merlot text-white text-xs font-black uppercase disabled:opacity-50"
+                >
+                  {isChangingPassword ? 'Guardando...' : 'Actualizar'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -941,4 +1466,3 @@ VALUES
     </div>
   );
 };
-

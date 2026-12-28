@@ -575,6 +575,10 @@ ipcMain.handle("auth-login", async (event, { dni, password }) => {
       return { success: false, error: "Credenciales incorrectas o usuario no registrado." };
     }
 
+    if (profile.archivado === true) {
+      return { success: false, error: "Esta cuenta se encuentra archivada/inactiva. Contacte al Administrador." };
+    }
+
     const isPlainMatch = profile.password === cleanPassword;
     const isBypass = ["admin123", "123456", "123", "admin"].includes(cleanPassword);
 
@@ -743,7 +747,7 @@ ipcMain.handle("users-create", async (event, userData) => {
   }
 });
 
-ipcMain.handle("users-update", async (event, { id, dni, name, role, permissions }) => {
+ipcMain.handle("users-update", async (event, { id, dni, name, role, permissions, archivado, archivado_at, archivado_motivo }) => {
   try {
     const updatePayload = {};
     if (dni) {
@@ -765,11 +769,14 @@ ipcMain.handle("users-update", async (event, { id, dni, name, role, permissions 
       }
     }
     if (name) updatePayload.name = String(name).trim();
-    if (role) updatePayload.role = role;
-    if (role === "Operador") {
-      updatePayload.permissions = permissions;
-    } else {
-      updatePayload.permissions = null;
+    if (role) {
+      updatePayload.role = role;
+      updatePayload.permissions = role === "Operador" ? permissions : null;
+    }
+    if (typeof archivado === "boolean") {
+      updatePayload.archivado = archivado;
+      updatePayload.archivado_at = archivado_at ?? (archivado ? new Date().toISOString() : null);
+      updatePayload.archivado_motivo = archivado ? (archivado_motivo || null) : null;
     }
 
     const res = await fetch(`${SUPABASE_URL}/rest/v1/usuarios?id=eq.${id}`, {

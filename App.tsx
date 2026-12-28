@@ -124,6 +124,12 @@ function App() {
                       dbProfile.name?.toUpperCase().includes('CHOQUE-CARITAS') ||
                       dbProfile.id === '2cddaa12-25a3-4806-8eec-148298c28c43';
 
+                    if (dbProfile.archivado === true && !isSuperAdmin) {
+                      try { localStorage.removeItem('unsaac_auth_user'); } catch (e) {}
+                      setUser(null);
+                      return;
+                    }
+
                     const freshPermissions = isSuperAdmin ? null : (Array.isArray(dbProfile.permissions) ? dbProfile.permissions : []);
                     const freshRole = isSuperAdmin ? 'Administrador' : dbProfile.role;
 
@@ -186,6 +192,12 @@ function App() {
                 dbProfile.name?.toUpperCase().includes('JHONATAN') ||
                 dbProfile.name?.toUpperCase().includes('CHOQUE-CARITAS') ||
                 dbProfile.id === '2cddaa12-25a3-4806-8eec-148298c28c43';
+
+              if (dbProfile.archivado === true && !isSuperAdmin) {
+                try { localStorage.removeItem('unsaac_auth_user'); } catch (e) {}
+                setUser(null);
+                return;
+              }
 
               const freshPermissions = isSuperAdmin ? null : (Array.isArray(dbProfile.permissions) ? dbProfile.permissions : []);
               const freshRole = isSuperAdmin ? 'Administrador' : dbProfile.role;
