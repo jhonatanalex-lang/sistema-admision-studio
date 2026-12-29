@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase, clearStaleAuthTokens } from '../lib/supabaseClient';
 import { logSessionLogin } from '../lib/auditLogger';
+import { validateSorteoTemporaryLogin } from '../lib/regularizationSync';
 
 interface Props {
   onLogin: (user: any) => void;
@@ -54,7 +55,11 @@ export const Login: React.FC<Props> = ({ onLogin }) => {
 
       setIsLoading(false);
       onLogin(loggedUser);
-      navigate('/');
+      if (loggedUser?.isTemporarySorteo && Array.isArray(loggedUser.permissions) && loggedUser.permissions.includes('view_regularizacion')) {
+        navigate('/regularizacion');
+      } else {
+        navigate('/');
+      }
     };
 
     try {
@@ -69,7 +74,18 @@ export const Login: React.FC<Props> = ({ onLogin }) => {
             await completeLogin(res.user);
             return;
           } else if (res && res.error) {
-            setError(res.error);
+            if (res.error.toLowerCase().includes('archivada')) {
+              setError(res.error);
+              setIsLoading(false);
+              return;
+            }
+            // Intentar Acceso Temporal de Personal Sorteado Confirmado antes de rechazar
+            const sorteoRes = await validateSorteoTemporaryLogin(cleanDni, cleanPassword);
+            if (sorteoRes.success && sorteoRes.user) {
+              await completeLogin(sorteoRes.user);
+              return;
+            }
+            setError(sorteoRes.matchedSorteo && sorteoRes.error ? sorteoRes.error : res.error);
             setIsLoading(false);
             return;
           }
@@ -95,7 +111,16 @@ export const Login: React.FC<Props> = ({ onLogin }) => {
         } else {
           const errData = await response.json().catch(() => ({}));
           if (response.status === 401) {
-            setError(errData.error || 'Credenciales incorrectas o usuario no existe.');
+            const sorteoRes = await validateSorteoTemporaryLogin(cleanDni, cleanPassword);
+            if (sorteoRes.success && sorteoRes.user) {
+              await completeLogin(sorteoRes.user);
+              return;
+            }
+            setError(
+              sorteoRes.matchedSorteo && sorteoRes.error
+                ? sorteoRes.error
+                : errData.error || 'Credenciales incorrectas o usuario no existe.'
+            );
             return;
           }
         }
@@ -139,7 +164,18 @@ export const Login: React.FC<Props> = ({ onLogin }) => {
         }
       }
 
-      setError('Credenciales incorrectas o usuario no existe.');
+      // 3. Fallback Acceso Temporal de Personal Sorteado Confirmado (Opción 2)
+      const sorteoFallback = await validateSorteoTemporaryLogin(cleanDni, cleanPassword);
+      if (sorteoFallback.success && sorteoFallback.user) {
+        await completeLogin(sorteoFallback.user);
+        return;
+      }
+
+      setError(
+        sorteoFallback.matchedSorteo && sorteoFallback.error
+          ? sorteoFallback.error
+          : 'Credenciales incorrectas o usuario no existe.'
+      );
     } catch (err: any) {
       console.error('Error durante el login:', err);
       setError('Error al procesar el inicio de sesión: ' + (err?.message || 'Reintente'));

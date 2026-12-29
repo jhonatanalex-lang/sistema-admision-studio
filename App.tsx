@@ -4,6 +4,7 @@ import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { supabase, clearStaleAuthTokens } from './lib/supabaseClient';
 import { logSessionLogin, logSessionLogout } from './lib/auditLogger';
 import { initKeepAliveSystem } from './lib/keepAlive';
+import { revalidateTemporarySorteoSession } from './lib/regularizationSync';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './pages/Dashboard';
 import { IncomingFiles } from './pages/IncomingFiles';
@@ -111,7 +112,24 @@ function App() {
               setUser(parsed);
 
               // Sincronizar automáticamente en tiempo real el perfil y permisos más recientes desde la BD
-              if (parsed?.id || parsed?.dni) {
+              if (parsed?.isTemporarySorteo) {
+                revalidateTemporarySorteoSession(parsed).then((res) => {
+                  if (!isMounted) return;
+                  if (!res.valid) {
+                    try { localStorage.removeItem('unsaac_auth_user'); } catch (e) {}
+                    setUser(null);
+                    return;
+                  }
+                  if (res.updatedUser) {
+                    const prevPerms = JSON.stringify(parsed.permissions || []);
+                    const nextPerms = JSON.stringify(res.updatedUser.permissions || []);
+                    if (prevPerms !== nextPerms || parsed.name !== res.updatedUser.name) {
+                      try { localStorage.setItem('unsaac_auth_user', JSON.stringify(res.updatedUser)); } catch (e) {}
+                      setUser(res.updatedUser);
+                    }
+                  }
+                });
+              } else if (parsed?.id || parsed?.dni) {
                 const query = parsed.id
                   ? supabase.from('usuarios').select('*').eq('id', parsed.id).maybeSingle()
                   : supabase.from('usuarios').select('*').eq('dni', parsed.dni).maybeSingle();
@@ -180,7 +198,24 @@ function App() {
         const savedUserStr = localStorage.getItem('unsaac_auth_user');
         if (!savedUserStr) return;
         const parsed = JSON.parse(savedUserStr);
-        if (parsed?.id || parsed?.dni) {
+        if (parsed?.isTemporarySorteo) {
+          revalidateTemporarySorteoSession(parsed).then((res) => {
+            if (!isMounted) return;
+            if (!res.valid) {
+              try { localStorage.removeItem('unsaac_auth_user'); } catch (e) {}
+              setUser(null);
+              return;
+            }
+            if (res.updatedUser) {
+              const prevPerms = JSON.stringify(parsed.permissions || []);
+              const nextPerms = JSON.stringify(res.updatedUser.permissions || []);
+              if (prevPerms !== nextPerms || parsed.name !== res.updatedUser.name) {
+                try { localStorage.setItem('unsaac_auth_user', JSON.stringify(res.updatedUser)); } catch (e) {}
+                setUser(res.updatedUser);
+              }
+            }
+          });
+        } else if (parsed?.id || parsed?.dni) {
           const query = parsed.id
             ? supabase.from('usuarios').select('*').eq('id', parsed.id).maybeSingle()
             : supabase.from('usuarios').select('*').eq('dni', parsed.dni).maybeSingle();

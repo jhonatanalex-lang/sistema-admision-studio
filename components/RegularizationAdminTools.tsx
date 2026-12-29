@@ -12,8 +12,10 @@ import {
 } from '../types';
 import {
   CANONICAL_MODALITY_FAMILIES,
+  DEFAULT_ACCESO_SORTEO,
   DEFAULT_REGULARIZACION_REQUISITOS,
 } from '../lib/regularizationSync';
+import { RegularizationSorteoAccessPanel } from './RegularizationSorteoAccessPanel';
 
 interface RegularizationAdminToolsProps {
   user: User;
@@ -34,7 +36,7 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
   notify,
   sqlMigrationText,
 }) => {
-  const [section, setSection] = useState<'requisitos' | 'pagos' | 'parametros'>('requisitos');
+  const [section, setSection] = useState<'requisitos' | 'pagos' | 'sorteo' | 'parametros'>('requisitos');
 
   // --- A. Requisitos por Modalidad (agrupado por familia canónica sin año) ---
   const [draftConfig, setDraftConfig] = useState<RegularizacionConfig>(config);
@@ -207,21 +209,34 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
     setCustomModalityInput('');
   };
 
-  const handleSaveConfig = async () => {
+  const handleSaveConfig = async (overrideAcceso?: any) => {
     setSavingConfig(true);
     try {
+      const effectiveConfig: RegularizacionConfig = overrideAcceso
+        ? {
+            ...draftConfig,
+            parametros: {
+              ...draftConfig.parametros,
+              acceso_sorteo: overrideAcceso,
+            },
+          }
+        : draftConfig;
+
       const payload = {
         id: 'default',
         updated_at: new Date().toISOString(),
         updated_by: user.name,
-        requisitos_generales: draftConfig.requisitos_generales,
-        requisitos_por_modalidad: draftConfig.requisitos_por_modalidad,
-        parametros: draftConfig.parametros,
+        requisitos_generales: effectiveConfig.requisitos_generales,
+        requisitos_por_modalidad: effectiveConfig.requisitos_por_modalidad,
+        parametros: effectiveConfig.parametros,
       };
       const { error } = await supabase.from('regularizacion_config').upsert([payload], { onConflict: 'id' });
       if (error) throw error;
-      onConfigSaved(draftConfig);
-      notify('Configuración de Regularización guardada para todas las ventanillas.', 'success');
+      setDraftConfig(effectiveConfig);
+      onConfigSaved(effectiveConfig);
+      if (!overrideAcceso) {
+        notify('Configuración de Regularización guardada para todas las ventanillas.', 'success');
+      }
     } catch (err: any) {
       notify(`Error al guardar configuración: ${err?.message || 'Verifique migración SQL'}`, 'error');
     } finally {
@@ -511,6 +526,7 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
             [
               { id: 'requisitos', label: 'Requisitos por Modalidad', icon: 'checklist' },
               { id: 'pagos', label: `Padrón de Pagos (${habilitados.length})`, icon: 'payments' },
+              { id: 'sorteo', label: 'Acceso Sorteados', icon: 'badge' },
               { id: 'parametros', label: 'Reglas, Mesas y SQL', icon: 'tune' },
             ] as const
           ).map((t) => (
@@ -532,7 +548,7 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
 
         <button
           type="button"
-          onClick={handleSaveConfig}
+          onClick={() => handleSaveConfig()}
           disabled={savingConfig}
           className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm disabled:opacity-60"
         >
@@ -1334,6 +1350,21 @@ export const RegularizationAdminTools: React.FC<RegularizationAdminToolsProps> =
             </div>
           </div>
         </div>
+      )}
+      {/* SECCIÓN C2: ACCESO TEMPORAL PERSONAL SORTEADO (CONFIRMADOS) */}
+      {section === 'sorteo' && (
+        <RegularizationSorteoAccessPanel
+          acceso={draftConfig.parametros.acceso_sorteo || DEFAULT_ACCESO_SORTEO}
+          onChange={(nextAcceso) =>
+            setDraftConfig((prev) => ({
+              ...prev,
+              parametros: { ...prev.parametros, acceso_sorteo: nextAcceso },
+            }))
+          }
+          onSaveAndPersist={(override) => handleSaveConfig(override)}
+          savingConfig={savingConfig}
+          notify={notify}
+        />
       )}
     </div>
   );

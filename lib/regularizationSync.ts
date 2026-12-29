@@ -1,8 +1,11 @@
 import {
+  RegularizacionAccesoSorteo,
   RegularizacionConfig,
   RegularizacionRequisito,
   RegularizacionScreenState,
+  User,
 } from '../types';
+import { supabase } from './supabaseClient';
 
 export const REGULARIZACION_SCREEN_CHANNEL = 'unsaac_regularizacion_screen';
 export const REGULARIZACION_SCREEN_STORAGE_KEY = 'unsaac_regularizacion_screen_state';
@@ -64,6 +67,18 @@ export const DISCAPACIDADES_OFICIALES: string[] = [
   'Otros',
 ];
 
+export const DEFAULT_ACCESO_SORTEO: RegularizacionAccesoSorteo = {
+  habilitado: false,
+  proceso_ids: [],
+  cargos: [],
+  clave_campana: 'REG2027',
+  fecha_inicio: '',
+  fecha_fin: '',
+  permisos: ['view_regularizacion'],
+  url_acceso: '',
+  notificados_dnis: [],
+};
+
 export const DEFAULT_REGULARIZACION_CONFIG: RegularizacionConfig = {
   id: 'default',
   requisitos_generales: DEFAULT_REGULARIZACION_REQUISITOS,
@@ -78,8 +93,212 @@ export const DEFAULT_REGULARIZACION_CONFIG: RegularizacionConfig = {
     cantidad_mesas: 12,
     texto_conformidad_ticket:
       'El ingresante declara conformidad con sus datos personales verificados y documentos entregados en la Dirección de Admisión UNSAAC.',
+    acceso_sorteo: DEFAULT_ACCESO_SORTEO,
   },
 };
+
+export function generateEasyCampaignPassword(): string {
+  const words = ['REG', 'ADM', 'CUSCO', 'UNSAAC', 'MESA', 'ACTA'];
+  const word = words[Math.floor(Math.random() * words.length)];
+  const num = Math.floor(100 + Math.random() * 900);
+  return `${word}${num}`;
+}
+
+const getTodayYmd = (): string => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const isWithinValidityWindow = (acceso: RegularizacionAccesoSorteo): { ok: boolean; reason?: string } => {
+  const today = getTodayYmd();
+  if (acceso.fecha_inicio && today < acceso.fecha_inicio) {
+    return { ok: false, reason: `El acceso temporal inicia el ${acceso.fecha_inicio}.` };
+  }
+  if (acceso.fecha_fin && today > acceso.fecha_fin) {
+    return { ok: false, reason: `El acceso temporal finalizó el ${acceso.fecha_fin}.` };
+  }
+  return { ok: true };
+};
+
+/**
+ * Valida acceso temporal para Personal Sorteado Confirmado (Opción 2: sin ensuciar la tabla `usuarios`).
+ * Exige: acceso habilitado, dentro de vigencia, clave de campaña válida, proceso/cargo autorizados
+ * y estado_confirmacion === 'Confirmado' en `personal_sorteos`.
+ */
+export async function validateSorteoTemporaryLogin(
+  dniInput: string,
+  passwordInput: string
+): Promise<{ success: boolean; user?: User; error?: string; matchedSorteo?: boolean }> {
+  const cleanDni = String(dniInput || '').trim();
+  const cleanPw = String(passwordInput || '').trim();
+  if (!cleanDni || !cleanPw) return { success: false };
+
+  try {
+    const { data: cfgRow } = await supabase
+      .from('regularizacion_config')
+      .select('parametros')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    const acceso: RegularizacionAccesoSorteo | undefined = cfgRow?.parametros?.acceso_sorteo;
+    if (!acceso || !acceso.habilitado) {
+      return { success: false };
+    }
+
+    const procesoIds = Array.isArray(acceso.proceso_ids) ? acceso.proceso_ids.filter(Boolean) : [];
+    if (procesoIds.length === 0) {
+      return { success: false };
+    }
+
+    // Buscar si el DNI está en los procesos habilitados del sorteo
+    const { data: sorteoRows } = await supabase
+      .from('personal_sorteos')
+      .select('id, proceso_id, cargo, dni, nombres, email_personal, estado_confirmacion')
+      .eq('dni', cleanDni)
+      .in('proceso_id', procesoIds);
+
+    if (!sorteoRows || sorteoRows.length === 0) {
+      return { success: false };
+    }
+
+    const allowedCargos = (acceso.cargos || []).map((c) => c.trim().toUpperCase()).filter(Boolean);
+    const matchingCargoRows =
+      allowedCargos.length > 0
+        ? sorteoRows.filter((r: any) => allowedCargos.includes(String(r.cargo || '').trim().toUpperCase()))
+        : sorteoRows;
+
+    if (matchingCargoRows.length === 0) {
+      return {
+        success: false,
+        matchedSorteo: true,
+        error: 'Su cargo en el sorteo no tiene acceso habilitado a esta campaña.',
+      };
+    }
+
+    // Regla estricta: SOLO personal sorteado con estado_confirmacion === 'Confirmado'
+    const confirmedRow: any = matchingCargoRows.find(
+      (r: any) => String(r.estado_confirmacion || '').trim().toLowerCase() === 'confirmado'
+    );
+    if (!confirmedRow) {
+      return {
+        success: false,
+        matchedSorteo: true,
+        error: 'Su participación en el sorteo aún no figura como CONFIRMADA. Consulte con el Administrador.',
+      };
+    }
+
+    const validity = isWithinValidityWindow(acceso);
+    if (!validity.ok) {
+      return { success: false, matchedSorteo: true, error: validity.reason };
+    }
+
+    const expectedPw = String(acceso.clave_campana || '').trim();
+    if (!expectedPw || cleanPw.toLowerCase() !== expectedPw.toLowerCase()) {
+      return {
+        success: false,
+        matchedSorteo: true,
+        error: 'Contraseña de campaña incorrecta. Verifique el correo de credenciales enviado por Admisión.',
+      };
+    }
+
+    const perms =
+      Array.isArray(acceso.permisos) && acceso.permisos.length > 0
+        ? acceso.permisos
+        : ['view_regularizacion'];
+
+    const tempUser: User = {
+      id: `sorteo:${confirmedRow.id}`,
+      dni: cleanDni,
+      name: String(confirmedRow.nombres || cleanDni).trim().toUpperCase(),
+      email: confirmedRow.email_personal || `${cleanDni}@sorteo.unsaac.pe`,
+      role: 'Operador',
+      permissions: perms,
+      isTemporarySorteo: true,
+      sorteoProcesoId: confirmedRow.proceso_id,
+      sorteoCargo: confirmedRow.cargo,
+      sorteoClaveHash: expectedPw.toLowerCase(),
+    };
+
+    return { success: true, user: tempUser, matchedSorteo: true };
+  } catch (err) {
+    console.warn('[regularizationSync] Error validando acceso temporal de sorteo:', err);
+    return { success: false };
+  }
+}
+
+/**
+ * Revalida una sesión temporal de Personal Sorteado en tiempo real (en App.tsx).
+ * Si el Admin apaga el interruptor, cambia la clave, vence la vigencia o el usuario deja de ser Confirmado,
+ * retorna `{ valid: false }` para cerrar su sesión automáticamente.
+ */
+export async function revalidateTemporarySorteoSession(
+  currentUser: User
+): Promise<{ valid: boolean; updatedUser?: User }> {
+  if (!currentUser?.isTemporarySorteo || !currentUser.dni) {
+    return { valid: true };
+  }
+  try {
+    const { data: cfgRow, error: cfgErr } = await supabase
+      .from('regularizacion_config')
+      .select('parametros')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (cfgErr) return { valid: true }; // No expulsar por error transitorio de red
+
+    const acceso: RegularizacionAccesoSorteo | undefined = cfgRow?.parametros?.acceso_sorteo;
+    if (!acceso || !acceso.habilitado) return { valid: false };
+
+    const validity = isWithinValidityWindow(acceso);
+    if (!validity.ok) return { valid: false };
+
+    const expectedPw = String(acceso.clave_campana || '').trim().toLowerCase();
+    if (currentUser.sorteoClaveHash && expectedPw !== currentUser.sorteoClaveHash) {
+      return { valid: false };
+    }
+
+    const procesoIds = Array.isArray(acceso.proceso_ids) ? acceso.proceso_ids.filter(Boolean) : [];
+    if (procesoIds.length === 0) return { valid: false };
+
+    const { data: rows, error: rowErr } = await supabase
+      .from('personal_sorteos')
+      .select('id, proceso_id, cargo, nombres, estado_confirmacion')
+      .eq('dni', currentUser.dni)
+      .in('proceso_id', procesoIds);
+
+    if (rowErr) return { valid: true };
+
+    const allowedCargos = (acceso.cargos || []).map((c) => c.trim().toUpperCase()).filter(Boolean);
+    const validRow: any = (rows || []).find((r: any) => {
+      const cargoOk =
+        allowedCargos.length === 0 || allowedCargos.includes(String(r.cargo || '').trim().toUpperCase());
+      const confOk = String(r.estado_confirmacion || '').trim().toLowerCase() === 'confirmado';
+      return cargoOk && confOk;
+    });
+
+    if (!validRow) return { valid: false };
+
+    const freshPerms =
+      Array.isArray(acceso.permisos) && acceso.permisos.length > 0
+        ? acceso.permisos
+        : ['view_regularizacion'];
+
+    return {
+      valid: true,
+      updatedUser: {
+        ...currentUser,
+        name: String(validRow.nombres || currentUser.name).trim().toUpperCase(),
+        permissions: freshPerms,
+        sorteoCargo: validRow.cargo,
+      },
+    };
+  } catch {
+    return { valid: true };
+  }
+}
 
 export function getOrCreatePcInstanceId(): string {
   try {

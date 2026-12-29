@@ -1,9 +1,20 @@
 import nodemailer from 'nodemailer';
 
 export const handler = async (event: any) => {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Content-Type': 'application/json',
+  };
+
+  if (event.httpMethod === 'OPTIONS') {
+    return { statusCode: 200, headers: corsHeaders, body: '' };
+  }
+
   // Solo permitimos peticiones POST
   if (event.httpMethod !== 'POST') {
-    return { statusCode: 405, body: 'Method Not Allowed' };
+    return { statusCode: 405, headers: corsHeaders, body: 'Method Not Allowed' };
   }
 
   try {
@@ -17,6 +28,7 @@ export const handler = async (event: any) => {
     if (!gmailUser || !gmailPass) {
       return {
         statusCode: 500,
+        headers: corsHeaders,
         body: JSON.stringify({ error: "Credenciales de correo no configuradas." })
       };
     }
@@ -61,6 +73,7 @@ export const handler = async (event: any) => {
     // Respondemos éxito
     return {
       statusCode: 200,
+      headers: corsHeaders,
       body: JSON.stringify({ success: true })
     };
 
@@ -68,6 +81,7 @@ export const handler = async (event: any) => {
     console.error("Error sending email:", error);
     return {
       statusCode: 500,
+      headers: corsHeaders,
       body: JSON.stringify({ error: error.message })
     };
   }

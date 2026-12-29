@@ -10,6 +10,11 @@ export interface User {
   archivado?: boolean | null;
   archivado_at?: string | null;
   archivado_motivo?: string | null;
+  // Sesión temporal derivada de Personal Sorteado Confirmado (sin ensuciar tabla usuarios)
+  isTemporarySorteo?: boolean;
+  sorteoProcesoId?: string;
+  sorteoCargo?: string;
+  sorteoClaveHash?: string;
 }
 
 // Added missing interface for ChatBot
@@ -699,6 +704,18 @@ export interface RegularizacionRequisito {
   obligatorio: boolean;
 }
 
+export interface RegularizacionAccesoSorteo {
+  habilitado: boolean;
+  proceso_ids: string[];
+  cargos: string[];
+  clave_campana: string;
+  fecha_inicio?: string; // YYYY-MM-DD opcional
+  fecha_fin?: string;    // YYYY-MM-DD opcional
+  permisos: string[];    // Mini-control de pestañas permitidas
+  url_acceso?: string;   // URL web opcional para incluir en el correo
+  notificados_dnis?: string[];
+}
+
 export interface RegularizacionParametros {
   exigir_padron_pagos: boolean;
   exigir_todos_requisitos: boolean;
@@ -708,6 +725,7 @@ export interface RegularizacionParametros {
   procesos_activos?: string[];
   cantidad_mesas: number;
   texto_conformidad_ticket: string;
+  acceso_sorteo?: RegularizacionAccesoSorteo;
 }
 
 export interface RegularizacionConfig {
