@@ -897,12 +897,13 @@ ipcMain.handle("print-ticket-80mm", async (event, payload) => {
       if (!htmlContent) {
         return resolve({ success: false, error: "Contenido HTML vacío" });
       }
-      // Guardar en archivo temporal para que Chromium lo renderice con contexto local completo
-      tempPath = path.join(os.tmpdir(), `ticket_unsaac_${Date.now()}.html`);
+      // Guardar en archivo temporal único para evitar colisiones en impresiones consecutivas (2x/3x tickets)
+      const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      tempPath = path.join(os.tmpdir(), `ticket_unsaac_${uniqueSuffix}.html`);
       fs.writeFileSync(tempPath, htmlContent, "utf8");
       printWindow = new BrowserWindow({
         show: false,
-        width: 380,
+        width: 302,
         height: 700,
         webPreferences: {
           nodeIntegration: false,
@@ -919,16 +920,13 @@ ipcMain.handle("print-ticket-80mm", async (event, payload) => {
           printBackground: true,
           color: false, // Monocromático térmico puro
           margins: {
-            marginType: "custom",
-            top: 0,
-            bottom: 0,
-            left: 0,
-            right: 0
+            marginType: "none"
           },
-          // 80mm de ancho y 220mm de largo en micrones (1mm = 1000 micrones)
+          // 80mm x 297mm estándar de drivers térmicos Windows (evita centrado vertical que deja 3-4cm arriba)
+          // La ticketera corta automáticamente al terminar el contenido negro.
           pageSize: {
             width: 80000,
-            height: 220000
+            height: 297000
           }
         };
         if (printerName) {
@@ -944,14 +942,14 @@ ipcMain.handle("print-ticket-80mm", async (event, payload) => {
                 fs.unlinkSync(tempPath);
               }
             } catch (e) {}
-          }, 1200);
-          if (success) {
-            console.log(`[Electron Print] Ticket 80mm impreso exitosamente en: ${printerName || 'Predeterminada'}`);
-            resolve({ success: true });
-          } else {
-            console.error("[Electron Print] Error al imprimir ticket:", failureReason);
-            resolve({ success: false, error: failureReason });
-          }
+            if (success) {
+              console.log(`[Electron Print] Ticket 80mm impreso exitosamente en: ${printerName || 'Predeterminada'}`);
+              resolve({ success: true });
+            } else {
+              console.error("[Electron Print] Error al imprimir ticket:", failureReason);
+              resolve({ success: false, error: failureReason });
+            }
+          }, 850);
         });
       }, 400);
     } catch (err) {

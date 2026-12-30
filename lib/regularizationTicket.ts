@@ -49,20 +49,20 @@ export function generateDniBarcodeSvg(dni: string): string {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     JsBarcode(svg, cleanDni, {
       format: 'CODE128',
-      width: 2.1,
-      height: 52,
+      width: 1.7,
+      height: 46,
       displayValue: true,
-      fontSize: 13,
+      fontSize: 12,
       fontOptions: 'bold',
       font: 'monospace',
       textMargin: 3,
-      margin: 6,
+      margin: 4,
       background: '#ffffff',
       lineColor: '#000000',
     });
     svg.setAttribute(
       'style',
-      'max-width: 100%; height: auto; display: block; margin: 0 auto; shape-rendering: crispEdges;'
+      'width: 100%; max-width: 60mm; height: auto; display: block; margin: 0 auto; shape-rendering: crispEdges;'
     );
     return svg.outerHTML;
   } catch (err) {
@@ -84,78 +84,100 @@ const SHARED_80MM_STYLES = `
     print-color-adjust: exact !important;
   }
   html, body {
-    width: 72mm;
-    margin: 0 auto;
-    padding: 2mm 1.5mm 4mm 1.5mm;
+    width: 66mm !important;
+    max-width: 66mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0mm 1.5mm 1mm 1.5mm !important;
     font-family: 'Arial', 'Helvetica', sans-serif;
-    color: #000000;
-    background: #ffffff;
-    font-size: 10px;
-    line-height: 1.32;
+    color: #000000 !important;
+    background: #ffffff !important;
+    font-size: 9.6px;
+    line-height: 1.3;
+    overflow-wrap: break-word;
+    word-wrap: break-word;
+  }
+  @media print {
+    html, body {
+      width: 66mm !important;
+      max-width: 66mm !important;
+      height: auto !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      padding: 0mm 1.5mm 1mm 1.5mm !important;
+      color: #000000 !important;
+      background: #ffffff !important;
+    }
   }
   .center { text-align: center; }
   .bold { font-weight: 800; }
   .upper { text-transform: uppercase; }
   .crest-wrap {
     text-align: center;
-    margin-bottom: 3px;
+    margin-top: 0;
+    margin-bottom: 2px;
   }
   .crest-img {
-    width: 44px;
-    height: 50px;
+    width: 42px;
+    height: 48px;
     object-fit: contain;
     display: inline-block;
   }
   .header-uni {
-    font-size: 10.5px;
+    font-size: 9.8px;
     font-weight: 900;
     line-height: 1.2;
-    letter-spacing: 0.2px;
+    letter-spacing: 0.1px;
   }
   .header-dir {
-    font-size: 9.8px;
+    font-size: 9.2px;
     font-weight: 800;
     margin-top: 2px;
-    letter-spacing: 0.3px;
+    letter-spacing: 0.2px;
   }
   .title-banner {
     background: #000000;
     color: #ffffff;
-    font-size: 11.5px;
+    font-size: 10.5px;
     font-weight: 900;
-    padding: 4.5px 5px;
-    margin: 6px 0 6px 0;
-    letter-spacing: 0.5px;
+    padding: 4px 4px;
+    margin: 5px 0 5px 0;
+    letter-spacing: 0.3px;
     text-align: center;
   }
   .art74-body {
-    font-size: 9.6px;
-    line-height: 1.38;
+    font-size: 9.2px;
+    line-height: 1.35;
     text-align: justify;
-    margin-bottom: 7px;
+    margin-bottom: 6px;
   }
   .detail-box {
     border-top: 1.5px solid #000;
     border-bottom: 1.5px solid #000;
     padding: 4px 0;
-    margin-bottom: 6px;
+    margin-bottom: 5px;
   }
   .info-table {
     width: 100%;
+    table-layout: fixed;
     border-collapse: collapse;
   }
   .info-table td {
     padding: 2px 0;
     vertical-align: top;
-    font-size: 9.5px;
-    line-height: 1.3;
+    font-size: 9px;
+    line-height: 1.28;
+    word-break: break-word;
+    overflow-wrap: break-word;
   }
   .info-table td.lbl {
-    width: 41%;
+    width: 39%;
     font-weight: 800;
     padding-right: 4px;
   }
   .info-table td.val {
+    width: 61%;
     font-weight: 700;
   }
   .matricula-row td {
@@ -164,9 +186,9 @@ const SHARED_80MM_STYLES = `
     padding-bottom: 2px !important;
   }
   .matricula-code {
-    font-size: 12.5px !important;
+    font-size: 11.8px !important;
     font-weight: 900 !important;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.6px;
   }
   .footer-note {
     text-align: center;
@@ -246,7 +268,7 @@ const SHARED_80MM_STYLES = `
     page-break-before: always;
   }
   .feed-bottom {
-    height: 6mm;
+    height: 1mm;
   }
 `;
 
@@ -346,15 +368,18 @@ function buildAnulacionBodyHtml(data: RegularizacionTicketData): string {
   const ahora = formatNow(data);
   const proceso = formatProcesoLabel(data);
   const tipoDoc = (data.tipoDocumento || 'DNI').toUpperCase();
-  const prevListHtml = (data.ingresosPrevios || [])
-    .map(
-      (p) => `
+  const prevListHtml =
+    Array.isArray(data.ingresosPrevios) && data.ingresosPrevios.length > 0
+      ? data.ingresosPrevios
+          .map(
+            (p) => `
       <div class="prev-item">
         • <strong>${escapeHtml(p.semestre || p.anio || '')}</strong> — ${escapeHtml(p.modalidad || '')}<br/>
         &nbsp;&nbsp;<span class="upper">${escapeHtml(p.carrera || '')}</span>${p.filial ? ` (${escapeHtml(p.filial)})` : ''}
       </div>`
-    )
-    .join('');
+          )
+          .join('')
+      : `<div class="prev-item">• Ingreso(s) anterior(es) registrado(s) en la UNSAAC (anulado por nuevo ingreso).</div>`;
 
   return `
     <div class="center header-uni">UNSAAC — DIRECCIÓN DE ADMISIÓN</div>
@@ -426,7 +451,7 @@ function buildCaratulaBodyHtml(data: RegularizacionTicketData): string {
 
     <div style="font-size:8.8px; line-height:1.4;">
       <div><strong>ATENDIDO POR:</strong> <span class="upper">${escapeHtml(data.operadorNombre)}</span></div>
-      <div style="display:flex; justify-content:space-between; margin-top:2px;">
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; margin-top:2px;">
         <span><strong>MESA:</strong> ${escapeHtml(data.stationId || 'MESA-01')}</span>
         <span>${escapeHtml(ahora)}</span>
       </div>
@@ -509,7 +534,9 @@ export async function printRegularizacionTicket80mm(
     const crestDataUrl = (await getUnsaacCrestDataUrl(true)) || UNSAAC_ESCUDO_FALLBACK_URL;
 
     const hasPrevCancellation =
-      Boolean(data.anulaIngresosPrevios) && Array.isArray(data.ingresosPrevios) && data.ingresosPrevios.length > 0;
+      Boolean(data.anulaIngresosPrevios) ||
+      (Array.isArray(data.ingresosPrevios) && data.ingresosPrevios.length > 0) ||
+      Number(data.numeroIngreso || 1) > 1;
 
     // Armar la secuencia exacta de tickets según el modo
     const jobs: Array<{ title: string; bodyHtml: string }> = [];
@@ -551,23 +578,32 @@ export async function printRegularizacionTicket80mm(
       return { success: false, mode: 'web', error: 'No hay tickets aplicables para imprimir.' };
     }
 
-    // 1. Modo Electron: trabajos separados para corte automático por la guillotina de la impresora térmica
+    // 1. Modo Electron: trabajos 100% secuenciales (main.js cierra cada ventana antes de resolver
+    //    y aquí pausamos 1000ms extra) para que la guillotina corte cada ticket sin perder el Ticket 2
     if (electronAPI?.printTicket80mm) {
       let printedCount = 0;
       for (let i = 0; i < jobs.length; i++) {
         const html = wrapSingleTicketHtml(jobs[i].title, jobs[i].bodyHtml);
-        const res = await electronAPI.printTicket80mm({
+        let res = await electronAPI.printTicket80mm({
           htmlContent: html,
           printerName: chosenPrinter,
         });
+        // Reintento automático único si el spooler térmico estaba ocupado cortando el ticket anterior
+        if (!res?.success && i > 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+          res = await electronAPI.printTicket80mm({
+            htmlContent: html,
+            printerName: chosenPrinter,
+          });
+        }
         if (!res?.success) {
-          console.warn(`[Regularización Print] Falló Ticket ${i + 1} en Electron:`, res?.error);
-          if (i === 0) break; // Caer a impresión Web si el primer trabajo falla
+          console.warn(`[Regularización Print] Falló Ticket ${i + 1}/${jobs.length} en Electron:`, res?.error);
+          if (i === 0) break; // Caer a impresión Web solo si el primer trabajo falla
         } else {
           printedCount++;
           if (i < jobs.length - 1) {
-            // Pausa breve para que la guillotina termine el corte antes del siguiente ticket
-            await new Promise((r) => setTimeout(r, 500));
+            // Pausa adicional de 1.0s (sumada al cierre de ventana de 850ms en main.js = ~1.85s por corte)
+            await new Promise((r) => setTimeout(r, 1000));
           }
         }
       }

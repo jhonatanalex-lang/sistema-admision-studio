@@ -659,6 +659,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         fecha_ingreso: p.FECHAINGRESO || '',
         nota: p.NOTA || '',
         omerito: p.OMERITO || '',
+        filial: p.FILIAL || '',
       }));
 
     const num = allDniAdmissions.length;
@@ -1816,8 +1817,12 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
   }, [historyList, user, historyShowAllDates, historyDateFilter, historySearch]);
 
   const handleReprintFromRecord = useCallback(
-    (rec: RegularizacionIngresante, mode: 'both' | 'caratula') => {
-      printRegularizacionTicket80mm(
+    async (rec: RegularizacionIngresante, mode: 'both' | 'caratula') => {
+      const hasPrev =
+        Boolean(rec.anula_ingresos_previos) ||
+        (Array.isArray(rec.ingresos_previos) && rec.ingresos_previos.length > 0) ||
+        Number(rec.numero_ingreso || 1) > 1;
+      const res = await printRegularizacionTicket80mm(
         {
           stationId: rec.station_id || stationId || 'MESA-01',
           operadorNombre: rec.operador_nombre || user.name,
@@ -1835,7 +1840,7 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
           omerito: rec.datos_actualizados?.omerito || undefined,
           filial: rec.datos_actualizados?.filial || undefined,
           numeroIngreso: rec.numero_ingreso || 1,
-          anulaIngresosPrevios: Boolean(rec.anula_ingresos_previos),
+          anulaIngresosPrevios: hasPrev,
           ingresosPrevios: rec.ingresos_previos || [],
           documentos: rec.documentos_entregados || [],
           textoConformidad: config.parametros.texto_conformidad_ticket,
@@ -1844,6 +1849,17 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
         selectedPrinter || undefined,
         mode === 'both' ? 'all' : 'caratula'
       );
+      if (res.success) {
+        const count = res.ticketsPrinted || (mode === 'caratula' ? 1 : hasPrev ? 3 : 2);
+        notify(
+          mode === 'caratula'
+            ? `Ticket Resumen (código de barras) de ${rec.dni} enviado a impresora.`
+            : `Reimpresos ${count} tickets con corte automático para DNI ${rec.dni}${hasPrev ? ' (incluye Aviso de Anulación)' : ''}.`,
+          'success'
+        );
+      } else {
+        notify(res.error || 'No se pudo reimprimir el ticket.', 'error');
+      }
     },
     [stationId, user.name, resolveCareerArea, config.parametros.texto_conformidad_ticket, selectedPrinter]
   );
@@ -3335,11 +3351,11 @@ export const Regularization: React.FC<RegularizationProps> = ({ user, notify }) 
                   <div className="flex flex-wrap justify-center gap-3 pt-2">
                     <button
                       type="button"
-                      onClick={() => handlePrintTicket('both')}
+                      onClick={() => handlePrintTicket('all')}
                       className="h-11 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-black uppercase flex items-center gap-1.5"
                     >
                       <span className="material-symbols-outlined text-[18px]">print</span>
-                      Reimprimir Ambos Tickets
+                      Reimprimir Todos ({anulaIngresosPrevios ? '3' : '2'} Tickets)
                     </button>
                     <button
                       type="button"
